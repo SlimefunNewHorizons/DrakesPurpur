@@ -108,6 +108,11 @@ public class PurpurConfig {
         for (Map.Entry<String, Command> entry : commands.entrySet()) {
             MinecraftServer.getServer().server.getCommandMap().register(entry.getKey(), "Purpur", entry.getValue());
         }
+        try {
+            org.purpurmc.purpur.mods.DrakesMods.enable(); // Drakes - mods Rust: /mods, eventos, recetas, pack
+        } catch (Throwable t) {
+            Bukkit.getLogger().log(Level.SEVERE, "[Mods] fallo al activar los mods", t);
+        }
     }
 
     static void readConfig(Class<?> clazz, Object instance) {

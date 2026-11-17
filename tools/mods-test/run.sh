@@ -23,6 +23,17 @@ rm -rf "$OUT" && mkdir -p "$OUT"
 M=purpur-server/src/main/java/org/purpurmc/purpur/mods
 T=purpur-server/src/test/java/org/purpurmc/purpur/mods
 "$JAVA_HOME/bin/javac" -d "$OUT" -cp "$CP" "$M/ModRegistry.java" "$M/RustMod.java" "$M/ModPack.java" "$T"/*.java tools/mods-test/RunModTests.java
+# Chequeo de compilación de las clases que usan Bukkit, contra la API de Paper de la caché de Gradle.
+PCP=""
+for j in "io.papermc.paper paper-api-26.2.build.*-stable.jar" "net.kyori adventure-api-5.2.0.jar" "net.kyori adventure-key-5.2.0.jar" \
+         "net.kyori examination-api-*.jar" "org.joml joml-1.10.8.jar" "com.google.guava guava-33.*.jar" \
+         "org.yaml snakeyaml-2.2.jar" "org.jspecify jspecify-1.0.0.jar" "net.md-5 bungeecord-chat-*.jar" \
+         "org.jetbrains annotations-26.*.jar"; do
+  set -- $j; PCP="$PCP$(jar "$1" "$2")$SEP"
+done
+"$JAVA_HOME/bin/javac" -proc:none -d "$OUT/bukkit" -cp "$CP$PCP" "$M"/*.java purpur-server/src/main/java/org/purpurmc/purpur/util/MinecraftInternalPlugin.java
+echo "compilacion con la API de Paper: OK"
+
 PROPS=()
 [ -n "$MODLIB" ] && PROPS=("-Ddrakes.test.mod=$MODLIB")
 "$JAVA_HOME/bin/java" --enable-native-access=ALL-UNNAMED "${PROPS[@]}" -cp "$OUT$SEP$CP" RunModTests

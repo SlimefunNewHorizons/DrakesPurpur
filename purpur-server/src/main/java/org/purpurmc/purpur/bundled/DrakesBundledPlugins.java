@@ -26,6 +26,12 @@ public final class DrakesBundledPlugins {
     private DrakesBundledPlugins() {}
 
     public static void initialize() {
+        // Drakes - mods Rust: se cargan aquí (antes que los plugins) porque este método corre temprano en Main.
+        try {
+            org.purpurmc.purpur.mods.DrakesMods.load();
+        } catch (Throwable t) {
+            java.util.logging.Logger.getLogger("DrakesMods").log(java.util.logging.Level.SEVERE, "[Mods] fallo al cargar mods/", t);
+        }
         if ("false".equalsIgnoreCase(System.getProperty("drakes.bundled"))) return;
         ClassLoader cl = DrakesBundledPlugins.class.getClassLoader();
         try (InputStream idx = cl.getResourceAsStream(BASE + "index.txt")) {
