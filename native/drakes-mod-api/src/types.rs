@@ -108,6 +108,8 @@ pub enum Event {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Cmd {
+    /// Orienta los modelos del bloque: el +Y del modelo apunta hacia `facing`.
+    Orient { pos: Pos, facing: Face },
     SetRotation { pos: Pos, rpm: f32, axis: Axis },
     BreakBlock { pos: Pos, drop: bool },
     DropItem { pos: Pos, item: String, count: u32 },
