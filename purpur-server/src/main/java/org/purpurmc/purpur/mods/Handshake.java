@@ -48,17 +48,11 @@ final class Handshake implements Listener, PluginMessageListener {
         PlayerConfigurationConnection c = e.getConnection();
         UUID id = c.getProfile().getId();
         try {
-            // El cliente anuncia sus canales al empezar la configuración; sin el mod nunca anuncia este.
-            for (int i = 0; i < 30 && !c.getListeningPluginChannels().contains(CHANNEL); i++) {
-                Thread.sleep(100);
-            }
-            if (!c.getListeningPluginChannels().contains(CHANNEL)) {
-                c.disconnect(Component.text(NEEDS_MOD));
-                return;
-            }
             CompletableFuture<String> reply = new CompletableFuture<>();
             pending.put(id, reply);
-            c.sendPluginMessage(plugin, CHANNEL, expected.getBytes(StandardCharsets.UTF_8));
+            // Directo por la conexión: Fabric no anuncia sus canales a un server Paper, así que sendPluginMessage
+            // (que exige el anuncio) no lo enviaría. Un cliente sin el mod ignora el paquete y no responde.
+            sendRaw(c, expected.getBytes(StandardCharsets.UTF_8));
             String got = reply.get(5, TimeUnit.SECONDS);
             if (!expected.equals(got)) {
                 DrakesMods.LOG.warning("[Mods] " + c.getProfile().getName() + ": huella distinta (" + got + ")");
@@ -72,6 +66,14 @@ final class Handshake implements Listener, PluginMessageListener {
         } finally {
             pending.remove(id);
         }
+    }
+
+    private static void sendRaw(PlayerConfigurationConnection c, byte[] data) throws ReflectiveOperationException {
+        java.lang.reflect.Field f = io.papermc.paper.connection.PaperCommonConnection.class.getDeclaredField("packetListener");
+        f.setAccessible(true);
+        var listener = (net.minecraft.server.network.ServerCommonPacketListenerImpl) f.get(c);
+        listener.send(new net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket(
+            new net.minecraft.network.protocol.common.custom.DiscardedPayload(net.minecraft.resources.Identifier.parse(CHANNEL), data)));
     }
 
     @Override
