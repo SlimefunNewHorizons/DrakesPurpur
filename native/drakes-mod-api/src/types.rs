@@ -59,8 +59,9 @@ pub struct Metadata {
     pub authors: Vec<String>,
 }
 
-/// Bloque del mod. En el mundo es una barrera con un `item_display` (`model`, fijo) y otro que gira (`rotor_model`).
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+/// Bloque del mod: modelo fijo (`model`) y modelo que gira (`rotor_model`).
+/// Cada host lo representa a su manera (bloque real en Fabric; barrera + displays en el modo sin cliente).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct BlockDef {
     pub id: String,
     /// Ítem que se suelta al romperlo.
@@ -69,6 +70,10 @@ pub struct BlockDef {
     pub rotor_model: Option<String>,
     /// El server avisa con `Event::Fluid` cuando cambia el agua que fluye al lado.
     pub senses_fluid: bool,
+    /// Cajas de colisión en píxeles (0..16), en el espacio del modelo (+Y = `Cmd::Orient`).
+    /// Vacío = cubo completo. Los hosts sin bloques reales lo ignoran.
+    #[serde(default)]
+    pub shape: Vec<[f32; 6]>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]

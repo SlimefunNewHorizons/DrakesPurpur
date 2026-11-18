@@ -143,6 +143,7 @@ mod tests {
                 model: Some("test:item/block".into()),
                 rotor_model: None,
                 senses_fluid: false,
+                shape: vec![],
             });
             ctx.add_asset("assets/test/models/item/block.json", b"{\"parent\":\"x\"}");
         }
@@ -171,6 +172,15 @@ mod tests {
     }
 
     const POS: &str = r#"{"world":"world","x":1,"y":2,"z":3}"#;
+
+    #[test]
+    fn blockdef_without_shape_still_parses() {
+        let b: BlockDef = serde_json::from_str(
+            r#"{"id":"a:b","item":"a:b","model":null,"rotor_model":null,"senses_fluid":false}"#,
+        )
+        .unwrap();
+        assert!(b.shape.is_empty());
+    }
 
     #[test]
     fn api_version_is_1() {
