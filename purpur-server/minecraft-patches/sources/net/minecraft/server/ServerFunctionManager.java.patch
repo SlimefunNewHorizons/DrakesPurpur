@@ -1,0 +1,29 @@
+--- a/net/minecraft/server/ServerFunctionManager.java
++++ b/net/minecraft/server/ServerFunctionManager.java
+@@ -40,6 +_,7 @@
+ 
+     public void tick() {
+         if (this.server.tickRateManager().runsNormally()) {
++            org.purpurmc.purpur.perf.DrakesDatapackPacing.beginTick(); // DrakesPurpur - datapack pacing
+             if (this.postReload) {
+                 this.postReload = false;
+                 Collection<CommandFunction<CommandSourceStack>> functions = this.library.getTag(LOAD_FUNCTION_TAG);
+@@ -53,9 +_,17 @@
+     private void executeTagFunctions(final Collection<CommandFunction<CommandSourceStack>> functions, final Identifier loadFunctionTag) {
+         Profiler.get().push(loadFunctionTag::toString);
+ 
++        // DrakesPurpur start - datapack pacing
++        final boolean paced = loadFunctionTag == TICK_FUNCTION_TAG;
+         for (CommandFunction<CommandSourceStack> function : functions) {
+-            this.execute(function, this.getGameLoopSender());
++            final String namespace = function.id().getNamespace();
++            if (!paced) {
++                this.execute(function, this.getGameLoopSender());
++            } else if (!org.purpurmc.purpur.perf.DrakesDatapackPacing.resting(namespace)) {
++                org.purpurmc.purpur.perf.DrakesDatapackPacing.run(namespace, () -> this.execute(function, this.getGameLoopSender()));
++            }
+         }
++        // DrakesPurpur end - datapack pacing
+ 
+         Profiler.get().pop();
+     }
