@@ -29,18 +29,4 @@ class ModRegistryTest {
         assertEquals(1, r.recipes().size());
         assertArrayEquals("{\"parent\":\"x\"}".getBytes(StandardCharsets.UTF_8), r.assets().get("assets/t/models/item/block.json"));
     }
-
-    @Test
-    void itemDefinitionsCoverEveryModel() {
-        String json = """
-            {"blocks":[{"id":"t:a","item":"t:a","model":"t:block/base","rotor_model":"t:item/a","senses_fluid":false}],
-             "items":[{"id":"t:a","name":"A","model":"t:item/a"}],"recipes":[],"assets":{}}
-            """;
-        ModRegistry r = ModRegistry.fromJson(JsonParser.parseString(json).getAsJsonObject());
-        var defs = ModPack.itemDefinitions(r);
-        assertEquals(2, defs.size());
-        String a = new String(defs.get("assets/t/items/item/a.json"), StandardCharsets.UTF_8);
-        assertTrue(a.contains("\"t:item/a\""), a);
-        assertTrue(defs.containsKey("assets/t/items/block/base.json"));
-    }
 }

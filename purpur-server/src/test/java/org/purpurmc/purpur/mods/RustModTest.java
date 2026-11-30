@@ -26,7 +26,7 @@ class RustModTest {
         RustMod m = RustMod.open(lib());
         assertTrue(m.active(), m.reason());
         assertEquals("create", m.id());
-        assertEquals(8, m.registry().blocks().size());
+        assertEquals(54, m.registry().blocks().size());
         assertTrue(m.registry().assets().containsKey("assets/create/models/item/shaft.json"));
     }
 

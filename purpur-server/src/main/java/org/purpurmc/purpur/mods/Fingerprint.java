@@ -1,3 +1,4 @@
+// Copiado de loader-fabric por tools/sync_fork.py: los cambios van en el original.
 package org.purpurmc.purpur.mods;
 
 import java.nio.charset.StandardCharsets;
@@ -9,7 +10,7 @@ import java.util.List;
 /**
  * Huella de los registros con mods Rust: si el cliente (Fabric + Drakes Rust Loader) y el server no numeran
  * igual los bloques, el mundo se vería corrupto. La huella usa los ids reales, así detecta también mods extra.
- * El Drakes Rust Loader tiene una copia exacta de esta clase: cambiar las dos a la vez.
+ * Esta clase se copia a DrakesPurpur con tools/sync_fork.py: los cambios van en el original.
  */
 public final class Fingerprint {
     /** Un bloque de mod: id, id numérico en el registro de bloques e id numérico de su estado por defecto. */

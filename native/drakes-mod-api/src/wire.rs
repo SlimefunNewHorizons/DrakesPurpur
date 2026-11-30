@@ -1,6 +1,6 @@
 //! Funciones detrás de las exportaciones C que genera `drakes_mod!`. El autor del mod no las usa.
 
-use crate::{BlockDef, Cmd, Event, ItemDef, Mod, ModContext, RecipeDef};
+use crate::{BlockDef, Cmd, ContraptionRules, Event, ItemDef, Mod, ModContext, RecipeDef};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ffi::{CString, c_char};
@@ -16,6 +16,12 @@ pub struct Registration {
     pub recipes: Vec<RecipeDef>,
     /// Ruta dentro del pack -> bytes en base64.
     pub assets: BTreeMap<String, String>,
+    /// Resource pack generado (texto JSON); pisa a `assets`.
+    pub generated: BTreeMap<String, String>,
+    /// Data pack generado (texto JSON): loot tables y recetas.
+    pub data: BTreeMap<String, String>,
+    /// Reglas de contrapción; `null` si el mod no las registró.
+    pub contraption: Option<ContraptionRules>,
 }
 
 #[derive(Serialize)]
@@ -64,7 +70,10 @@ pub fn load<T: Mod>(slot: &'static Mutex<Option<T>>, log: Option<LogFn>) -> *mut
             let mut ctx = ModContext::new(log);
             m.on_load(&mut ctx);
             *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(m);
-            ctx.reg
+            let mut reg = ctx.reg;
+            reg.generated = crate::generated::resources(&reg.blocks, &reg.items, &reg.assets);
+            reg.data = crate::generated::data(&reg.blocks, &reg.recipes, &T::metadata().id);
+            reg
         }))
         .map_err(|p| panic_msg(p.as_ref())),
     )

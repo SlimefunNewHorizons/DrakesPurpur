@@ -1,3 +1,4 @@
+// Copiado de loader-fabric por tools/sync_fork.py: los cambios van en el original.
 package org.purpurmc.purpur.mods;
 
 import com.mojang.serialization.MapCodec;
@@ -6,6 +7,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
@@ -112,6 +114,15 @@ public final class RustBlock extends BaseEntityBlock {
     }
 
     @Override
+    public void setPlacedBy(Level level, BlockPos pos, BlockState state, LivingEntity placer, ItemStack stack) {
+        super.setPlacedBy(level, pos, state, placer, stack);
+        if (!level.isClientSide() && level.getBlockEntity(pos) instanceof RustBlockEntity be) {
+            ModWorld.get().placedBy(be, placer != null && placer.isShiftKeyDown(), placer == null ? null : placer.getDirection(),
+                placer instanceof Player pl ? pl.getName().getString() : "");
+        }
+    }
+
+    @Override
     public BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
         return new RustBlockEntity(pos, state);
     }
@@ -119,7 +130,7 @@ public final class RustBlock extends BaseEntityBlock {
     @Override
     protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos, Player player, BlockHitResult hit) {
         if (!level.isClientSide()) {
-            ModWorld.get().interact(level, pos, this, player, ItemStack.EMPTY);
+            ModWorld.get().interact(level, pos, this, player, ItemStack.EMPTY, hit.getDirection(), hit.getLocation());
         }
         return InteractionResult.SUCCESS;
     }
@@ -130,13 +141,23 @@ public final class RustBlock extends BaseEntityBlock {
         if (stack.isEmpty()) {
             return InteractionResult.TRY_WITH_EMPTY_HAND;
         }
+        // Engranaje sobre engranaje: va donde engrana (ayudas de colocación de Create).
+        if (hand == InteractionHand.MAIN_HAND && !player.isSecondaryUseActive() && def.cog() != null
+                && stack.getItem() instanceof BlockItem cogItem && cogItem.getBlock() instanceof RustBlock held && held.def().cog() != null) {
+            CogPlacement.Target t = CogPlacement.find(level, pos, def.cog().equals("large"), state.getValue(FACING).getAxis(),
+                held.def().cog().equals("large"), hit.getLocation());
+            if (t != null) {
+                return cogItem.place(net.minecraft.world.item.context.BlockPlaceContext.at(
+                    new BlockPlaceContext(player, hand, stack, hit), t.pos(), t.facing()));
+            }
+        }
         // Piezas de mods Rust (o agachado con cualquier bloque): se colocan al lado, como en Create.
         if (hand != InteractionHand.MAIN_HAND
                 || stack.getItem() instanceof BlockItem bi && (bi.getBlock() instanceof RustBlock || player.isSecondaryUseActive())) {
             return InteractionResult.PASS;
         }
         if (!level.isClientSide()) {
-            ModWorld.get().interact(level, pos, this, player, stack);
+            ModWorld.get().interact(level, pos, this, player, stack, hit.getDirection(), hit.getLocation());
         }
         return InteractionResult.SUCCESS;
     }
@@ -145,6 +166,9 @@ public final class RustBlock extends BaseEntityBlock {
     protected void neighborChanged(BlockState state, Level level, BlockPos pos, Block neighbor, Orientation orientation, boolean moved) {
         if (def.sensesFluid() && !level.isClientSide()) {
             ModWorld.get().fluidChanged(level, pos);
+        }
+        if (def.sensesRedstone() && !level.isClientSide()) {
+            ModWorld.get().redstoneChanged(level, pos);
         }
     }
 }

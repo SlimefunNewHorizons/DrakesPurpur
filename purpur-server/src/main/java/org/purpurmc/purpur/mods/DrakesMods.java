@@ -89,14 +89,47 @@ public final class DrakesMods {
         }
         enabled = true;
         Bukkit.getCommandMap().register("drakes", new ModsCommand());
+        Bukkit.getCommandMap().register("drakes", new ContraptionProbeCommand());
         List<RustMod> active = active();
         if (active.isEmpty() || Registration.blockEntityType() == null) {
             return;
         }
         MinecraftInternalPlugin plugin = new MinecraftInternalPlugin();
+        try {
+            RustBlockState.register();
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            LOG.log(java.util.logging.Level.SEVERE, "[Mods] no se pudo registrar el estado de Bukkit de los bloques: romperlos va a fallar", e);
+        }
         ModWorld.init(active);
+        // Tablero de valores: el cliente Fabric manda drakes:value (JSON {x,y,z,row,value}); ModWorld lo valida.
+        Bukkit.getMessenger().registerIncomingPluginChannel(plugin, "drakes:value", (channel, player, message) ->
+            ModWorld.get().value(((org.bukkit.craftbukkit.entity.CraftPlayer) player).getHandle(),
+                new String(message, java.nio.charset.StandardCharsets.UTF_8)));
+        // Pedido de la lista de una contrapción (long controlador, int versión; los bytes de ContraptionRequestPayload.CODEC).
+        Bukkit.getMessenger().registerIncomingPluginChannel(plugin, "drakes:contraption_request", (channel, player, message) -> {
+            if (message.length == 12) {
+                java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(message);
+                ModWorld.get().contraptionRequest(((org.bukkit.craftbukkit.entity.CraftPlayer) player).getHandle(), b.getLong(), b.getInt());
+            }
+        });
         Bukkit.getScheduler().runTaskTimer(plugin, () -> ModWorld.get().tick(MinecraftServer.getServer()), 1L, 1L);
         Handshake.register(plugin, Registration.fingerprint());
+        // Ítems que marcan bloques (el brazo): el clic avisa al mod en vez de usar el bloque.
+        Bukkit.getPluginManager().registerEvents(new Selects(), plugin);
+        Bukkit.getPluginManager().registerEvents(new ContraptionTicks(), plugin);
+    }
+
+    /** Contrapciones: fin real del tick y antes de guardar un mundo (también al apagar: guarda los mundos con WorldSaveEvent). */
+    public static final class ContraptionTicks implements org.bukkit.event.Listener {
+        @org.bukkit.event.EventHandler
+        public void onTickEnd(com.destroystokyo.paper.event.server.ServerTickEndEvent e) {
+            ModWorld.get().endTick();
+        }
+
+        @org.bukkit.event.EventHandler(priority = org.bukkit.event.EventPriority.LOWEST)
+        public void onSave(org.bukkit.event.world.WorldSaveEvent e) {
+            ModWorld.get().flush();
+        }
     }
 
     public static synchronized List<RustMod> mods() {
@@ -133,7 +166,7 @@ public final class DrakesMods {
             Files.writeString(pack.resolve("pack.mcmeta"),
                 "{\"pack\":{\"description\":\"Mods Rust de DrakesPurpur\",\"min_format\":" + fmt + ",\"max_format\":" + fmt + "}}");
             for (RustMod m : active) {
-                for (Map.Entry<String, byte[]> e : Generated.data(m.registry(), m.id()).entrySet()) {
+                for (Map.Entry<String, byte[]> e : m.registry().data().entrySet()) {
                     Path out = pack.resolve(e.getKey());
                     Files.createDirectories(out.getParent());
                     Files.write(out, e.getValue());

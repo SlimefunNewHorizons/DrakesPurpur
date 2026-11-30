@@ -1,3 +1,4 @@
+// Copiado de loader-fabric por tools/sync_fork.py: los cambios van en el original.
 package org.purpurmc.purpur.mods;
 
 import com.google.gson.JsonArray;

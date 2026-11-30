@@ -29,6 +29,15 @@ public final class Registration {
     private static BlockEntityType<RustBlockEntity> type;
     private static final List<Block> MOD_BLOCKS = new ArrayList<>();
 
+    /** Ítem que marca bloques en vez de usarse sobre ellos (el brazo de Create): su mod y los ids que marca. */
+    public record Selector(String modId, Set<String> blocks) {}
+
+    private static final Map<Item, Selector> SELECTORS = new HashMap<>();
+
+    public static Selector selector(Item item) {
+        return SELECTORS.get(item);
+    }
+
     private Registration() {}
 
     public static BlockEntityType<RustBlockEntity> blockEntityType() {
@@ -49,7 +58,8 @@ public final class Registration {
                     state.initCache();
                 }
                 MOD_BLOCKS.add(block);
-                byItem.put(b.item(), block);
+                // BlockItem solo para el ítem con el id del bloque (la cinta suelta el conector, que no la coloca).
+                byItem.put(b.id(), block);
             }
             for (ModRegistry.ItemDef i : r.items()) {
                 ResourceKey<Item> key = ResourceKey.create(Registries.ITEM, Identifier.parse(i.id()));
@@ -59,9 +69,18 @@ public final class Registration {
                     props.useBlockDescriptionPrefix();
                 }
                 props.component(DataComponents.ITEM_NAME, Component.literal(i.name()));
-                Item item = Registry.register(BuiltInRegistries.ITEM, key, block != null ? new BlockItem(block, props) : new Item(props));
+                // Gafas: van en la cabeza (el cuadro lo dibuja el cliente); llave: clic agachado en bloques.
+                if (i.head()) {
+                    props.component(DataComponents.EQUIPPABLE,
+                        net.minecraft.world.item.equipment.Equippable.builder(net.minecraft.world.entity.EquipmentSlot.HEAD).build());
+                }
+                Item item = Registry.register(BuiltInRegistries.ITEM, key,
+                    block != null ? new BlockItem(block, props) : i.tool() ? new RustToolItem(props) : new Item(props));
                 if (item instanceof BlockItem bi) {
                     bi.registerBlocks(Item.BY_BLOCK, bi);
+                }
+                if (!i.selects().isEmpty()) {
+                    SELECTORS.put(item, new Selector(mod.id(), Set.copyOf(i.selects())));
                 }
             }
         }
