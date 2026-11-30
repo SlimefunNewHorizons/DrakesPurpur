@@ -1,0 +1,26 @@
+--- a/net/minecraft/commands/arguments/selector/options/EntitySelectorOptions.java
++++ b/net/minecraft/commands/arguments/selector/options/EntitySelectorOptions.java
+@@ -293,6 +_,7 @@
+ 
+                         TagKey<EntityType<?>> key = TagKey.create(Registries.ENTITY_TYPE, id);
+                         parser.addPredicate(e -> e.is(key) != inverted);
++                        if (!inverted) parser.drakesRequireTypeTag(key); // DrakesPurpur - selector index
+                         state.markParsedTag(id);
+                     } else {
+                         if (!state.canParseElement(inverted)) {
+@@ -322,6 +_,7 @@
+                 boolean inverted = parser.shouldInvertValue();
+                 String tag = parser.getReader().readUnquotedString();
+                 parser.addPredicate(e -> "".equals(tag) ? e.entityTags().isEmpty() != inverted : e.entityTags().contains(tag) != inverted);
++                if (!inverted && !"".equals(tag)) parser.drakesRequireTag(tag); // DrakesPurpur - selector index
+             }, ALWAYS_AVAILABLE, Component.translatable("argument.entity.options.tag.description"));
+             register("nbt", parser -> {
+                 boolean inverted = parser.shouldInvertValue();
+@@ -363,6 +_,7 @@
+ 
+                 reader.expect('}');
+                 if (!expected.isEmpty()) {
++                    parser.drakesRequireObjectives(expected.keySet()); // DrakesPurpur - selector index
+                     parser.addPredicate(entity -> {
+                         Scoreboard scoreboard = entity.level().getServer().getScoreboard();
+ 

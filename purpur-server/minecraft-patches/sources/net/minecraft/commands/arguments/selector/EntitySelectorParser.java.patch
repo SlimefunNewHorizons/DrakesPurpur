@@ -1,0 +1,50 @@
+--- a/net/minecraft/commands/arguments/selector/EntitySelectorParser.java
++++ b/net/minecraft/commands/arguments/selector/EntitySelectorParser.java
+@@ -126,6 +_,24 @@
+         return source.permissions().hasPermission(Permissions.COMMANDS_ENTITY_SELECTORS);
+     }
+ 
++    // DrakesPurpur start - selector index: positive filters usable to narrow the candidates
++    private final java.util.List<String> drakesTags = new java.util.ArrayList<>(2);
++    private final java.util.List<String> drakesObjectives = new java.util.ArrayList<>(2);
++    private net.minecraft.tags.@Nullable TagKey<EntityType<?>> drakesTypeTag;
++
++    public void drakesRequireTag(final String tag) {
++        this.drakesTags.add(tag);
++    }
++
++    public void drakesRequireObjectives(final java.util.Collection<String> objectives) {
++        this.drakesObjectives.addAll(objectives);
++    }
++
++    public void drakesRequireTypeTag(final net.minecraft.tags.TagKey<EntityType<?>> typeTag) {
++        this.drakesTypeTag = typeTag;
++    }
++    // DrakesPurpur end - selector index
++
+     public EntitySelector getSelector() {
+         AABB aabb;
+         if (this.deltaX == null && this.deltaY == null && this.deltaZ == null) {
+@@ -146,7 +_,7 @@
+             position = o -> new Vec3(this.x == null ? o.x : this.x, this.y == null ? o.y : this.y, this.z == null ? o.z : this.z);
+         }
+ 
+-        return new EntitySelector(
++        EntitySelector selector = new EntitySelector( // DrakesPurpur - selector index
+             this.maxResults,
+             this.includesEntities,
+             this.worldLimited,
+@@ -161,6 +_,13 @@
+             this.type,
+             this.usesSelectors
+         );
++        // DrakesPurpur start - selector index
++        selector.drakesTags = List.copyOf(this.drakesTags);
++        selector.drakesObjectives = List.copyOf(this.drakesObjectives);
++        selector.drakesType = this.type;
++        selector.drakesTypeTag = this.drakesTypeTag;
++        return selector;
++        // DrakesPurpur end - selector index
+     }
+ 
+     private AABB createAabb(final double x, final double y, final double z) {

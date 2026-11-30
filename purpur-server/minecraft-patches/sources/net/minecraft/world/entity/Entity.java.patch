@@ -19,7 +19,7 @@
      public int tickCount;
      private int remainingFireTicks;
      private final EntityFluidInteraction fluidInteraction = new EntityFluidInteraction(Set.of(FluidTags.WATER, FluidTags.LAVA));
-@@ -331,8 +_,8 @@
+@@ -331,10 +_,11 @@
      public @Nullable PortalProcessor portalProcess;
      private int portalCooldown;
      private boolean invulnerable;
@@ -28,8 +28,12 @@
 +    protected UUID uuid; // Purpur - Add toggle for RNG manipulation
 +    protected String stringUUID; // Purpur - Add toggle for RNG manipulation
      private boolean hasGlowingTag;
-     private final Set<String> tags = new io.papermc.paper.util.SizeLimitedSet<>(new it.unimi.dsi.fastutil.objects.ObjectOpenHashSet<>(), MAX_ENTITY_TAG_COUNT); // Paper - fully limit tag size - replace set impl
+-    private final Set<String> tags = new io.papermc.paper.util.SizeLimitedSet<>(new it.unimi.dsi.fastutil.objects.ObjectOpenHashSet<>(), MAX_ENTITY_TAG_COUNT); // Paper - fully limit tag size - replace set impl
++    public org.purpurmc.purpur.perf.@Nullable DrakesSelectorIndex drakesSelectorIndex; // DrakesPurpur - selector index, set while accessible
++    private final Set<String> tags = new org.purpurmc.purpur.perf.DrakesTagSet(this, new io.papermc.paper.util.SizeLimitedSet<>(new it.unimi.dsi.fastutil.objects.ObjectOpenHashSet<>(), MAX_ENTITY_TAG_COUNT)); // Paper - fully limit tag size - replace set impl // DrakesPurpur - selector index
      private final double[] pistonDeltas = new double[]{0.0, 0.0, 0.0};
+     private long pistonDeltasGameTime;
+     protected EntityDimensions dimensions;
 @@ -383,6 +_,7 @@
      private final int despawnTime; // Paper - entity despawn time limit
      public int totalEntityAge; // Paper - age-like counter for all entities
