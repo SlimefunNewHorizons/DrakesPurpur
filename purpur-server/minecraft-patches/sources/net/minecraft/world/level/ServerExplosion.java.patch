@@ -1,5 +1,14 @@
 --- a/net/minecraft/world/level/ServerExplosion.java
 +++ b/net/minecraft/world/level/ServerExplosion.java
+@@ -557,7 +_,7 @@
+         List<org.bukkit.block.Block> blockList = new ObjectArrayList<>();
+         for (int i1 = targetBlocks.size() - 1; i1 >= 0; i1--) {
+             org.bukkit.block.Block bblock = org.bukkit.craftbukkit.block.CraftBlock.at(this.level, targetBlocks.get(i1));
+-            if (!bblock.getType().isAir()) {
++            if (!(bblock.getType() instanceof org.bukkit.Material type) || !type.isAir()) { // Drakes - los bloques de los mods Rust no tienen Material de Bukkit
+                 blockList.add(bblock);
+             }
+         }
 @@ -631,6 +_,23 @@
          this.directMappedBlockCache = new ca.spottedleaf.moonrise.patches.collisions.ExplosionBlockCache[BLOCK_EXPLOSION_CACHE_WIDTH * BLOCK_EXPLOSION_CACHE_WIDTH * BLOCK_EXPLOSION_CACHE_WIDTH];
          this.mutablePos = new BlockPos.MutableBlockPos();

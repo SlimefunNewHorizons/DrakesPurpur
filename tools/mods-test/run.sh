@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Compila y prueba las clases de org.purpurmc.purpur.mods sin compilar todo el server.
+# Uso: tools/mods-test/run.sh [ruta al .so/.dll de un mod para RustModTest]
+set -euo pipefail
+MODLIB="${1:-}"
+cd "$(dirname "$0")/../.."
+JAVA_HOME="${JAVA_HOME:-/c/Program Files/Eclipse Adoptium/jdk-25.0.4.101-hotspot}"
+C=~/.gradle/caches/modules-2/files-2.1
+SEP=":"; WIN=""; [[ "$(uname -s)" == MINGW* || "$(uname -s)" == MSYS* ]] && SEP=";" && WIN=1
+jar() {
+  local p; p=$(find "$C/$1" -name "$2" ! -name "*sources*" ! -name "*javadoc*" | sort | tail -1)
+  [ -n "$p" ] || { echo "falta $2 en la cache de Gradle" >&2; exit 1; }
+  if [ -n "$WIN" ]; then cygpath -w "$p"; else echo "$p"; fi
+}
+CP=""
+for j in "com.google.code.gson gson-2.*.jar" "org.junit.jupiter junit-jupiter-api-6.1.3.jar" "org.junit.jupiter junit-jupiter-engine-6.1.3.jar" \
+         "org.junit.platform junit-platform-commons-6.1.3.jar" "org.junit.platform junit-platform-engine-6.1.3.jar" \
+         "org.junit.platform junit-platform-launcher-6.1.3.jar" "org.opentest4j opentest4j-1.3.0.jar" "org.apiguardian apiguardian-api-1.1.2.jar"; do
+  set -- $j; CP="$CP$(jar "$1" "$2")$SEP"
+done
+OUT=tools/mods-test/out
+rm -rf "$OUT" && mkdir -p "$OUT"
+M=purpur-server/src/main/java/org/purpurmc/purpur/mods
+T=purpur-server/src/test/java/org/purpurmc/purpur/mods
+"$JAVA_HOME/bin/javac" -d "$OUT" -cp "$CP" "$M/ModRegistry.java" "$M/RustMod.java" "$M/ModPack.java" "$M/Fingerprint.java" "$T"/*.java tools/mods-test/RunModTests.java
+# Las clases que usan Bukkit/NMS se compilan con Gradle (./gradlew :purpur-server:compileJava).
+
+PROPS=()
+[ -n "$MODLIB" ] && PROPS=("-Ddrakes.test.mod=$MODLIB")
+"$JAVA_HOME/bin/java" --enable-native-access=ALL-UNNAMED "${PROPS[@]}" -cp "$OUT$SEP$CP" RunModTests

@@ -1,0 +1,10 @@
+--- a/net/minecraft/server/Bootstrap.java
++++ b/net/minecraft/server/Bootstrap.java
+@@ -61,6 +_,7 @@
+             // Paper start
+             BuiltInRegistries.bootStrap(() -> {
+                 io.papermc.paper.world.worldgen.OptionallyFlatBedrockConditionSource.bootstrap(); // Paper - Flat bedrock generator settings
++                org.purpurmc.purpur.mods.DrakesMods.registerContent(); // Drakes - bloques reales de los mods Rust, antes de congelar los registros
+             });
+             // Paper end
+             CreativeModeTabs.validate();
