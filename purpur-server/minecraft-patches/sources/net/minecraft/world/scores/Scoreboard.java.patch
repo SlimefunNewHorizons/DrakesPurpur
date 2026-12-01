@@ -1,0 +1,70 @@
+--- a/net/minecraft/world/scores/Scoreboard.java
++++ b/net/minecraft/world/scores/Scoreboard.java
+@@ -64,6 +_,27 @@
+         this.objectivesByCriteria.getOrDefault(criteria, Collections.emptyList()).forEach(o -> operation.accept(this.getOrCreatePlayerScore(name, o, true)));
+     }
+ 
++    // DrakesPurpur start - selector index: holders per objective
++    private final Map<Objective, java.util.Set<String>> drakesHolders = new it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap<>();
++
++    public java.util.Collection<String> drakesScoreHolders(final String objectiveName) {
++        Objective objective = this.getObjective(objectiveName);
++        java.util.Set<String> holders = objective == null ? null : this.drakesHolders.get(objective);
++        return holders == null ? java.util.List.of() : holders;
++    }
++
++    private void drakesAddHolder(final Objective objective, final String name) {
++        this.drakesHolders.computeIfAbsent(objective, k -> new it.unimi.dsi.fastutil.objects.ObjectLinkedOpenHashSet<>()).add(name);
++    }
++
++    private void drakesRemoveHolder(final Objective objective, final String name) {
++        java.util.Set<String> holders = this.drakesHolders.get(objective);
++        if (holders != null) {
++            holders.remove(name);
++        }
++    }
++    // DrakesPurpur end - selector index
++
+     private PlayerScores getOrCreatePlayerInfo(final String name) {
+         return this.playerScores.computeIfAbsent(name, k -> new PlayerScores());
+     }
+@@ -77,6 +_,7 @@
+         PlayerScores playerScore = this.getOrCreatePlayerInfo(scoreHolder.getScoreboardName());
+         final MutableBoolean requiresSync = new MutableBoolean();
+         final Score score = playerScore.getOrCreate(objective, newScore -> requiresSync.setTrue());
++        if (requiresSync.isTrue()) this.drakesAddHolder(objective, scoreHolder.getScoreboardName()); // DrakesPurpur - selector index
+         return new ScoreAccess() {
+             @Override
+             public int get() {
+@@ -189,6 +_,7 @@
+     public void resetAllPlayerScores(final ScoreHolder player) {
+         PlayerScores removed = this.playerScores.remove(player.getScoreboardName());
+         if (removed != null) {
++            removed.listRawScores().keySet().forEach(o -> this.drakesRemoveHolder(o, player.getScoreboardName())); // DrakesPurpur - selector index
+             this.onPlayerRemoved(player);
+         }
+     }
+@@ -197,6 +_,7 @@
+         PlayerScores scores = this.playerScores.get(player.getScoreboardName());
+         if (scores != null) {
+             boolean hasRemoved = scores.remove(objective);
++            if (hasRemoved) this.drakesRemoveHolder(objective, player.getScoreboardName()); // DrakesPurpur - selector index
+             if (!scores.hasScores()) {
+                 PlayerScores removedPlayer = this.playerScores.remove(player.getScoreboardName());
+                 if (removedPlayer != null) {
+@@ -230,6 +_,7 @@
+         for (PlayerScores playerScore : this.playerScores.values()) {
+             playerScore.remove(objective);
+         }
++        this.drakesHolders.remove(objective); // DrakesPurpur - selector index
+ 
+         this.onObjectiveRemoved(objective);
+     }
+@@ -369,6 +_,7 @@
+             LOGGER.error("Unknown objective {} for name {}, ignoring", score.objective, score.owner);
+         } else {
+             this.getOrCreatePlayerInfo(score.owner).setScore(objective, new Score(score.score));
++            this.drakesAddHolder(objective, score.owner); // DrakesPurpur - selector index
+         }
+     }
+ 

@@ -1,0 +1,20 @@
+--- a/net/minecraft/world/level/timers/FunctionCallback.java
++++ b/net/minecraft/world/level/timers/FunctionCallback.java
+@@ -15,9 +_,16 @@
+ 
+     @Override
+     public void handle(final MinecraftServer server, final TimerQueue<MinecraftServer> queue, final long time) {
++        // DrakesPurpur start - datapack pacing
++        final String namespace = this.functionId.getNamespace();
++        if (org.purpurmc.purpur.perf.DrakesDatapackPacing.resting(namespace)) {
++            queue.schedule(this.functionId.toString(), time + 1L, this);
++            return;
++        }
+         ServerFunctionManager functionManager = server.getFunctions();
+         functionManager.get(this.functionId)
+-            .ifPresent(function -> functionManager.execute((CommandFunction<CommandSourceStack>)function, functionManager.getGameLoopSender()));
++            .ifPresent(function -> org.purpurmc.purpur.perf.DrakesDatapackPacing.run(namespace, () -> functionManager.execute((CommandFunction<CommandSourceStack>)function, functionManager.getGameLoopSender())));
++        // DrakesPurpur end - datapack pacing
+     }
+ 
+     @Override

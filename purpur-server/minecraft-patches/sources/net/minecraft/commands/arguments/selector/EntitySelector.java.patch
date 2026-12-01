@@ -1,5 +1,68 @@
 --- a/net/minecraft/commands/arguments/selector/EntitySelector.java
 +++ b/net/minecraft/commands/arguments/selector/EntitySelector.java
+@@ -67,6 +_,13 @@
+     private final @Nullable UUID entityUUID;
+     private final EntityTypeTest<Entity, ?> type;
+     private final boolean usesSelector;
++    // DrakesPurpur start - selector index: filters every match must satisfy, filled by the parser
++    java.util.List<String> drakesTags = java.util.List.of();
++    java.util.List<String> drakesObjectives = java.util.List.of();
++    @Nullable EntityType<?> drakesType;
++    net.minecraft.tags.@Nullable TagKey<EntityType<?>> drakesTypeTag;
++    private static int drakesMismatches;
++    // DrakesPurpur end - selector index
+ 
+     public EntitySelector(
+         final int maxResults,
+@@ -184,6 +_,22 @@
+     private void addEntities(final List<Entity> result, final ServerLevel level, final @Nullable AABB absoluteAABB, final Predicate<Entity> predicate) {
+         int limit = this.getResultLimit();
+         if (result.size() < limit) {
++            // DrakesPurpur start - selector index
++            Entity[] candidates = org.purpurmc.purpur.perf.DrakesSelectorIndex.ENABLED
++                ? level.drakesSelectorIndex.candidates(this.drakesTags, this.drakesObjectives, this.drakesType, this.drakesTypeTag, level.getServer().getScoreboard(), absoluteAABB != null)
++                : null;
++            if (candidates != null) {
++                if (org.purpurmc.purpur.perf.DrakesSelectorIndex.VERIFY) this.drakesVerify(level, absoluteAABB, predicate, candidates);
++                for (Entity candidate : candidates) {
++                    Entity typed = this.type.tryCast(candidate);
++                    if (typed != null && predicate.test(typed)) {
++                        result.add(typed);
++                        if (result.size() >= limit) break;
++                    }
++                }
++                return;
++            }
++            // DrakesPurpur end - selector index
+             if (absoluteAABB != null) {
+                 level.getEntities(this.type, absoluteAABB, predicate, result, limit);
+             } else {
+@@ -192,6 +_,25 @@
+         }
+     }
+ 
++    // DrakesPurpur start - selector index: compare the indexed matches with the vanilla scan
++    private void drakesVerify(final ServerLevel level, final @Nullable AABB aabb, final Predicate<Entity> predicate, final Entity[] candidates) {
++        java.util.Set<Entity> indexed = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
++        for (Entity candidate : candidates) {
++            Entity typed = this.type.tryCast(candidate);
++            if (typed != null && predicate.test(typed)) indexed.add(typed);
++        }
++        List<Entity> scanned = new ObjectArrayList<>();
++        if (aabb != null) level.getEntities(this.type, aabb, predicate, scanned, Integer.MAX_VALUE);
++        else level.getEntities(this.type, predicate, scanned, Integer.MAX_VALUE);
++        boolean same = scanned.size() == indexed.size() && indexed.containsAll(scanned);
++        // Random predicates legitimately differ between two evaluations.
++        if (!same && drakesMismatches++ < 50) {
++            com.mojang.logging.LogUtils.getLogger().warn("[DrakesSelectorIndex] mismatch tags={} objectives={} type={} typeTag={} scanned={} indexed={}",
++                this.drakesTags, this.drakesObjectives, this.drakesType, this.drakesTypeTag, scanned.size(), indexed.size());
++        }
++    }
++    // DrakesPurpur end - selector index
++
+     private int getResultLimit() {
+         return this.order == ORDER_ARBITRARY ? this.maxResults : Integer.MAX_VALUE;
+     }
 @@ -210,30 +_,31 @@
          this.checkPermissions(sender);
          if (this.playerName != null) {

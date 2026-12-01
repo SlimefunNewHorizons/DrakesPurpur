@@ -54,6 +54,11 @@ public final class DrakesPerf {
           min-send-view-distance: 6
           min-simulation-distance: 4
           max-steps: 6
+        # Datapacks: si sus funciones no caben en el presupuesto por tick, las mas caras se turnan (nunca dos ticks
+        # seguidos sin correr). Misma regla para todos. Bajo el presupuesto no cambia nada.
+        datapack-pacing:
+          enabled: true
+          budget-ms: 20.0
         # Copia de seguridad 7z: no compite con el tick ni con la red.
         backup:
           enabled: true            # false = desactiva el respaldo interno 7z (p.ej. cuando lo hace el panel/Star)
