@@ -119,6 +119,11 @@ public final class DrakesPerf {
         maps:
           biome-preview-step: 4    # 1 vanilla | 2 | 4 | 8 | 0 sin vista previa
           biome-preview-warn-ms: 50
+        # Datapacks: si sus funciones no caben en el presupuesto por tick, las mas caras se turnan (nunca dos ticks
+        # seguidos sin correr). Misma regla para todos. Bajo el presupuesto no cambia nada.
+        datapack-pacing:
+          enabled: true
+          budget-ms: 20.0
             # Copia de seguridad 7z: no compite con el tick ni con la red.
         backup:
           throttle: true           # nice 19 + ionice idle + hilos limitados
