@@ -135,8 +135,29 @@ public final class DrakesGrimGuard {
     }
 
     public static void clearPlayer(UUID playerUuid) {
+        if (playerUuid == null) return;
         MOVEMENT_TRACKER.remove(playerUuid);
         CLICK_TRACKER.remove(playerUuid);
+    }
+
+    public static int pruneStale(long maxIdleMs) {
+        long cutoff = System.currentTimeMillis() - Math.max(1000L, maxIdleMs);
+        int removed = 0;
+        var mit = MOVEMENT_TRACKER.entrySet().iterator();
+        while (mit.hasNext()) {
+            if (mit.next().getValue().lastTimeMs < cutoff) {
+                mit.remove();
+                removed++;
+            }
+        }
+        var cit = CLICK_TRACKER.entrySet().iterator();
+        while (cit.hasNext()) {
+            if (cit.next().getValue().windowStartMs < cutoff) {
+                cit.remove();
+                removed++;
+            }
+        }
+        return removed;
     }
 
     public static AnticheatStats getStats() {

@@ -103,6 +103,13 @@ public final class ModWorld {
         }
 
         @Override
+        public void highlight(ServerPlayer player, String json) {
+            player.connection.send(new net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket(
+                new net.minecraft.network.protocol.common.custom.DiscardedPayload(Identifier.parse("drakes:highlight"),
+                    json.getBytes(java.nio.charset.StandardCharsets.UTF_8))));
+        }
+
+        @Override
         public ModRegistry.ContraptionRules rules(String modId) {
             return ModWorld.this.rules(modId);
         }
@@ -378,6 +385,7 @@ public final class ModWorld {
                 apply(server, m.id(), m.step(tick, events == null ? new JsonArray() : events));
             }
         }
+        org.purpurmc.purpur.mods.contraption.Glue.tick(server, contraptionOut);
         // Las sueltas del host de contrapciones y el fin del presupuesto van en endTick() (ServerTickEndEvent).
     }
 

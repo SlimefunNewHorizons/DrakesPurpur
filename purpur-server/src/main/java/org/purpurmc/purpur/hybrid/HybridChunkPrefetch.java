@@ -76,6 +76,12 @@ public final class HybridChunkPrefetch {
         return HELD_TICKETS.get();
     }
 
+    public static void clearPlayer(UUID uuid) {
+        if (uuid != null) {
+            STATES.remove(uuid);
+        }
+    }
+
     public static String describe() {
         return String.format("enabled=%s min-speed=%.0f b/s lead=%.1fs lookahead=%d anchura=%d en-vuelo=%d/%d urgentes=%d/%d tickets-ttl=%d | solicitados=%d promovidos=%d completados=%d retenidos=%d fallidos=%d omitidos(cargado)=%d omitidos(duplicado)=%d descartados(presupuesto)=%d latencia-media=%.1f ms",
             enabled, minSpeed, leadSeconds, maxLookahead, halfWidth * 2 + 1, IN_FLIGHT.get(), maxInFlight, URGENT_IN_FLIGHT.get(), maxUrgentInFlight, HELD_TICKETS.get(),

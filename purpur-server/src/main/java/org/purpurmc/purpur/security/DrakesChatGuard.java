@@ -128,6 +128,23 @@ public final class DrakesChatGuard {
         );
     }
 
+    public static void clearPlayer(UUID playerUuid) {
+        if (playerUuid != null) {
+            CHAT_HISTORY.remove(playerUuid);
+        }
+    }
+
+    public static int pruneStale(long maxIdleMs) {
+        long cutoff = System.currentTimeMillis() - Math.max(1000L, maxIdleMs);
+        int before = CHAT_HISTORY.size();
+        CHAT_HISTORY.entrySet().removeIf(e -> e.getValue().lastMessageTimeMs < cutoff);
+        return Math.max(0, before - CHAT_HISTORY.size());
+    }
+
+    public static int trackedPlayers() {
+        return CHAT_HISTORY.size();
+    }
+
     public static String runSyntheticTest() {
         UUID testUuid = UUID.fromString("00000000-0000-0000-0000-000000000002");
         int passed = 0;

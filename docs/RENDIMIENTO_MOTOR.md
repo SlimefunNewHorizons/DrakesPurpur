@@ -12,8 +12,10 @@ Symptoms investigated: high ping on the VPS test, slow startups. Facts below wer
 | No in-engine measurement artifact for before/after tests | Cannot compare configs reproducibly | Added `drakes-data/perf-status.json` |
 | No load response: view/simulation distance fixed under sustained overload | MSPT and outbound traffic stay high | Added optional load governor (off by default) |
 | `/drakes gc` calls `System.gc()` (stop-the-world on G1) | Tick stall if used on a live server | Documented; avoid during play |
-| `RyzenWorkerPool` parallelism = cores-2 (6 threads on 8 cores) competes with main/Netty on the VPS | Contention | Documented; keep usage off the tick path on the VPS |
+| `RyzenWorkerPool` parallelism = cores-2 (6 threads on 8 cores) competes with main/Netty on the VPS | Contention & eager thread creation | Fixed (lazy init, conservative cap <= 8, priority NORM-1, configurable `workers.max-threads`) |
 | `settings.tps-catchup` defaults to true in Purpur | After a lag spike the server runs extra ticks back to back, amplifying jitter | Recommend `false` on VPS |
+| `HorizonLodCache` held ~2000 Java objects per tile on heap; per-session maps lacked quit/idle pruning | Heap bloat & GC pauses over long uptimes | Fixed (`OffHeapCache` LZ77 in Rust/Java, quit cleanup & `memory-guard`) |
+| `DrakesProfiler` materialized `getLoadedChunks()`/`getEntities()`; `DrakesModalityEngine`/`DrakesStaffEngine` opened standalone SQLite connections per event | Spikes de GC y caches SQLite duplicadas | Fixed (`getChunkCount()`, `FeatureHooks.getAllEntities`, shared `DrakesDb` WAL with bounded queue/cache) |
 
 ## 2. Candidate matrix
 
@@ -46,9 +48,11 @@ io_uring: not present in `EventLoopGroupHolder` (epoll only); epoll is correct o
 
 ## 3. Implemented (all switchable in `drakes-data/perf.yml`, created with safe defaults)
 
-1. `perf.status`: JSON snapshot every 10 s (TPS, MSPT, ping avg/p50/p95/max, heap, GC time/count, load average, per-world distances/chunks/entities, governor step, backup flag). Read-only. Default on.
-2. `backup.*`: backup under `nice -n 19` + `ionice -c3`, `-mmt=2`, stdout discarded, 180 min timeout, deferral while MSPT > 35 (up to 12 x 10 min), optional fixed hour (`start-hour`). Default on, same schedule as before unless `start-hour` is set.
-3. `load-governor.*`: when MSPT > 45 for 30 s, lowers send-view and simulation distance one step (down to 6/4); restores one step after MSPT < 30 for 180 s. Hysteresis, every change logged. Default **off** (changes what players see; enable in tests).
+1. `perf.status`: JSON snapshot every 10 s (TPS, MSPT, ping avg/p50/p95/max, heap/heap_percent, GC time/count, load average, per-world distances/chunks/entities, governor step, backup flag, chunk_reclaimer, lod_cache). Read-only. Default on.
+2. `backup.*`: backup under `nice -n 19` + `ionice -c3`, `-mmt=2`, stdout discarded, 180 min timeout, deferral while MSPT > 35 (up to 12 x 10 min), optional fixed hour (`start-hour`), lazy worker thread. Default on, same schedule as before unless `start-hour` is set.
+3. `load-governor.*`: when MSPT > 45 or heap > 82% for 30 s, lowers view, send-view and simulation distance one step (down to 5/6/4); restores one step after MSPT < 30 and heap < 68% for 180 s. Hysteresis, every change logged. Default **off** (changes what players see; enable in tests).
+4. `chunk-reclaimer.*`: player-presence chunk reclamation (`unload-delay-ticks: 40` post-boot + incremental sweep of empty worlds after 30 s idle, respecting force-loaded chunks and plugin tickets). Default on.
+5. `memory-guard.*` & `native.hybrid.offheap-cache`: trims `HorizonLodCache` (backed by Rust/Java LZ77 compressed `OffHeapCache`, 16 MB cap), prunes stale session state and reclaims empty-world chunks above 85% heap without `System.gc()`. Default on.
 
 All code is original (no third-party code copied); see `NOTICE` for the ideas credited.
 

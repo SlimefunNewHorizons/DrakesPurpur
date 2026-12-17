@@ -18,10 +18,24 @@ pub struct Registration {
     pub assets: BTreeMap<String, String>,
     /// Resource pack generado (texto JSON); pisa a `assets`.
     pub generated: BTreeMap<String, String>,
-    /// Data pack generado (texto JSON): loot tables y recetas.
+    /// Data pack (texto JSON): los archivos del mod (`add_data`) más loot tables y recetas generadas.
     pub data: BTreeMap<String, String>,
     /// Reglas de contrapción; `null` si el mod no las registró.
     pub contraption: Option<ContraptionRules>,
+    /// Textos propios por namespace (`add_text`); van al idioma generado, no al JSON.
+    #[serde(skip)]
+    pub texts: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+impl Registration {
+    /// Completa lo generado: el resource pack (con los textos propios) y el data pack (sin pisar los archivos del mod).
+    pub fn generate(&mut self, mod_id: &str) {
+        self.generated = crate::generated::resources(&self.blocks, &self.items, &self.assets);
+        crate::generated::add_texts(&mut self.generated, &self.texts);
+        for (k, v) in crate::generated::data(&self.blocks, &self.recipes, mod_id) {
+            self.data.entry(k).or_insert(v);
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -71,8 +85,7 @@ pub fn load<T: Mod>(slot: &'static Mutex<Option<T>>, log: Option<LogFn>) -> *mut
             m.on_load(&mut ctx);
             *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(m);
             let mut reg = ctx.reg;
-            reg.generated = crate::generated::resources(&reg.blocks, &reg.items, &reg.assets);
-            reg.data = crate::generated::data(&reg.blocks, &reg.recipes, &T::metadata().id);
+            reg.generate(&T::metadata().id);
             reg
         }))
         .map_err(|p| panic_msg(p.as_ref())),

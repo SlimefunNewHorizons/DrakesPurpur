@@ -98,6 +98,11 @@ public final class ContraptionWalk {
         default ChassisReach chassis(BlockPos p) {
             return null;
         }
+
+        /** La caja de pegamento que une {@code p} con su vecino en {@code d} ({@code SuperGlueEntity.isGlued}), o null. */
+        default Glue.Box glued(BlockPos p, Direction d) {
+            return null;
+        }
     }
 
     /**
@@ -109,10 +114,15 @@ public final class ContraptionWalk {
     /** Bloque del mod que viaja: se levanta si {@code lift}; si no, solo se dibuja (estado virtual con FACING). */
     public record Always(BlockPos pos, String block, Direction facing, boolean lift) {}
 
-    /** {@code sails}: bloques levantados que cuentan como vela ({@code ContraptionRules.sails}). */
-    public record Walk(List<BlockPos> lift, Map<BlockPos, BlockState> virtual, String reason, int sails) {
+    /**
+     * {@code sails}: bloques levantados que cuentan como vela ({@code ContraptionRules.sails}); {@code contacts}: los levantados
+     * que cumplen {@code ContraptionRules.contacts} con {@code FACING} horizontal (el contacto de la cabina del ascensor);
+     * {@code glue}: las cajas de pegamento que unieron bloques ({@code glueToRemove}), salen del mundo al armar.
+     */
+    public record Walk(List<BlockPos> lift, Map<BlockPos, BlockState> virtual, String reason, int sails, List<BlockPos> contacts,
+            Set<Glue.Box> glue) {
         public Walk(List<BlockPos> lift, Map<BlockPos, BlockState> virtual, String reason) {
-            this(lift, virtual, reason, 0);
+            this(lift, virtual, reason, 0, List.of(), Set.of());
         }
     }
 
@@ -152,8 +162,10 @@ public final class ContraptionWalk {
         final ModBlocks mods;
         final Request req;
         final ModRegistry.ContraptionRules rules;
-        final Predicate<BlockState> fragile, immovable, hanging, sails, sideAttached;
+        final Predicate<BlockState> fragile, immovable, hanging, sails, sideAttached, contact, actor;
         int sailCount;
+        final List<BlockPos> contacts = new ArrayList<>();
+        final Set<Glue.Box> glue = new LinkedHashSet<>();
         final Set<BlockPos> anchors = new HashSet<>();
         final Set<BlockPos> visited = new HashSet<>();
         // como UniqueLinkedList de Create: no repite lo que ya espera
@@ -171,6 +183,8 @@ public final class ContraptionWalk {
             hanging = matcher(rules.hanging());
             sails = matcher(rules.sails());
             sideAttached = matcher(rules.sideAttached());
+            contact = matcher(rules.contacts());
+            actor = matcher(List.copyOf(rules.actors().keySet()));
             // isAnchoringBlockAt: el controlador y los bloques del mod que viajan no se recorren
             anchors.add(req.controller());
             for (Always a : req.always()) anchors.add(a.pos());
@@ -205,7 +219,7 @@ public final class ContraptionWalk {
             }
             if (lift.isEmpty() && virtual.isEmpty()) throw new Fail("nada que mover");
             if (lift.size() > rules.maxBlocks()) throw new Fail("demasiados bloques");
-            return new Walk(lift, virtual, null, sailCount);
+            return new Walk(lift, virtual, null, sailCount, contacts, glue);
         }
 
         /** {@code addToInitialFrontier} del pistón: los bloques en línea desde {@code start}. */
@@ -270,6 +284,8 @@ public final class ContraptionWalk {
                     continue;
                 }
                 boolean attachedTowards = attachedTowards(blockState, offset.getOpposite());
+                Glue.Box box = mods.glued(pos, offset);
+                if (box != null) glue.add(box);
                 boolean canStick = !brittle(blockState) && canStickTo(state, blockState);
                 if (canStick) {
                     if (state.getPistonPushReaction() == PushReaction.PUSH_ONLY || blockState.getPistonPushReaction() == PushReaction.PUSH_ONLY
@@ -277,7 +293,7 @@ public final class ContraptionWalk {
                         canStick = false;
                     }
                 }
-                if (!visited.contains(offsetPos) && (canStick || attachedTowards
+                if (!visited.contains(offsetPos) && (canStick || attachedTowards || box != null
                     || (offset == req.dir() && !notSupportive(state, req.dir())))) {
                     frontier.add(offsetPos);
                 }
@@ -285,6 +301,11 @@ public final class ContraptionWalk {
 
             lift.add(pos);
             if (sails.test(state)) sailCount++;
+            // `ElevatorContraption.capture`: solo cuenta el contacto que mira a un costado.
+            if (contact.test(state) && state.hasProperty(BlockStateProperties.FACING)
+                && state.getValue(BlockStateProperties.FACING).getAxis().isHorizontal()) {
+                contacts.add(pos);
+            }
             if (lift.size() > rules.maxBlocks()) throw new Fail("demasiados bloques");
         }
 
@@ -375,6 +396,10 @@ public final class ContraptionWalk {
             if (state.getBlock() instanceof WoolCarpetBlock) return facing == Direction.UP;
             // La vela no sostiene hacia su frente ni hacia atrás (`SailBlock` en `isNotSupportive`).
             if (sideAttachedMod(state)) return facing.getAxis() == state.getValue(BlockStateProperties.FACING).getAxis();
+            // Los actores no sostienen hacia su frente (el taladro, la sierra y los `AttachedActorBlock` en `isNotSupportive`).
+            if (mods.isMod(state) && actor.test(state) && state.hasProperty(BlockStateProperties.FACING)) {
+                return facing == state.getValue(BlockStateProperties.FACING);
+            }
             return brittle(state);
         }
 

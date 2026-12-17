@@ -62,6 +62,30 @@ public class HybridCheck {
         long[] rn = HybridNative.scanRegionHeader(h, 5 * 4096L), rj = JavaRef.region(h, 5 * 4096L);
         check(Arrays.equals(rn, rj) && rn[0] == 3 && rn[1] == 1 && rn[2] == 1, "region " + Arrays.toString(rn));
 
+        // 4) offheap-cache: compresion, LRU por bytes/entradas, errores y limpieza
+        check(HybridNative.offHeapCacheActive(), "offheap-cache activo en Rust");
+        long ch = HybridNative.cacheCreate(2048, 4);
+        check(ch > 0, "cacheCreate handle=" + ch);
+        byte[] terrain = new byte[4096];
+        for (int i = 0; i < terrain.length; i++) terrain[i] = (byte) (i % 32 < 24 ? 1 : (i & 7));
+        int compBytes = HybridNative.cachePut(ch, 10L, 20L, 1L, terrain, terrain.length);
+        check(compBytes > 0 && compBytes < terrain.length / 2, "offheap-cache comprime 4096B -> " + compBytes + "B");
+        int[] needed = new int[1];
+        byte[] small = new byte[64];
+        check(HybridNative.cacheGet(ch, 10L, 20L, 1L, small, needed) == HybridNative.ERR_RANGE && needed[0] == terrain.length,
+            "offheap-cache ERR_RANGE + needed=" + needed[0]);
+        byte[] back = new byte[terrain.length];
+        check(HybridNative.cacheGet(ch, 10L, 20L, 1L, back, needed) == terrain.length && Arrays.equals(terrain, back),
+            "offheap-cache roundtrip identico");
+        check(HybridNative.cacheGet(ch, 99L, 99L, 99L, back, needed) == HybridNative.ERR_NOT_FOUND, "offheap-cache miss -> ERR_NOT_FOUND");
+        for (int k = 2; k <= 6; k++) HybridNative.cachePut(ch, 10L, 20L, k, terrain, terrain.length);
+        long[] st = new long[8];
+        check(HybridNative.cacheStats(ch, st) && st[0] == 4 && st[6] >= 2, "offheap-cache LRU entries=" + st[0] + " evictions=" + st[6]);
+        check(HybridNative.cacheRemove(ch, 10L, 20L, 6L) == 1 && HybridNative.cacheRemoveByPrefix(ch, 10L, 20L) == 3,
+            "offheap-cache remove & removeByPrefix");
+        check(HybridNative.cacheClear(ch) == 0, "offheap-cache clear");
+        HybridNative.cacheFree(ch);
+
         if (bench) bench(perm, r);
         System.out.println(fails == 0 ? "TODO OK" : fails + " FALLOS");
         System.exit(fails == 0 ? 0 : 1);
@@ -87,6 +111,15 @@ public class HybridCheck {
             double nv = time(() -> HybridNative.improvedNoiseBatch(perm, xyz, n, o));
             System.out.printf("noise improved   n=%5d          Java %9.0f ns   Rust/FFM %9.0f ns   x%.2f%n", n, jv, nv, jv / nv);
         }
+        long ch = HybridNative.cacheCreate(1024 * 1024, 64);
+        byte[] tile = new byte[4096];
+        for (int i = 0; i < tile.length; i++) tile[i] = (byte) (i % 24 < 18 ? 2 : (i & 15));
+        int comp = HybridNative.cachePut(ch, 1L, 2L, 3L, tile, tile.length);
+        byte[] out = new byte[4096];
+        int[] need = new int[1];
+        double ct = time(() -> { HybridNative.cachePut(ch, 1L, 2L, 3L, tile, tile.length); HybridNative.cacheGet(ch, 1L, 2L, 3L, out, need); });
+        HybridNative.cacheFree(ch);
+        System.out.printf("offheap-cache put+get 4096B->%dB  Rust/FFM %9.0f ns%n", comp, ct);
     }
     static String dirG = "natives";
     static double time(Runnable f) {

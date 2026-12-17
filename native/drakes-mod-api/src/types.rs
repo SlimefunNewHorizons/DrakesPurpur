@@ -90,6 +90,11 @@ pub struct BlockDef {
     /// Engranaje "small" o "large": el host coloca engranajes sobre él con las ayudas de Create (fantasma y posición).
     #[serde(default)]
     pub cog: Option<String>,
+    /// Pivote del rotor en px, en el espacio de su archivo, o None. Con pivote el rotor se orienta como
+    /// `HarvesterRenderer.transform` de Create (el archivo mira al sur; no usa `model_facing`) y gira sobre −X por ese
+    /// punto (la hoja de la cosechadora).
+    #[serde(default)]
+    pub rotor_pivot: Option<[f32; 3]>,
 }
 
 /// Tablero de valores (`ValueSettingsBoard` de Create): filas (p. ej. sentido de giro) y valor 0..=max con marcas.
@@ -184,6 +189,17 @@ pub struct ItemDef {
     /// Ids de bloque que este ítem marca en vez de usarse (el brazo de Create): el clic manda `Event::Select`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub selects: Vec<String>,
+    /// Pega cajas de bloques que viajan juntos en las contrapciones (el pegamento de Create): dos clics derechos pegan,
+    /// el izquierdo quita; lo lleva el host.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub glue: bool,
+    /// Usos del ítem (0 = sin desgaste); con usos no se apila.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub durability: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// Ingredientes: `minecraft:x` o `<modid>:x`.
@@ -314,7 +330,7 @@ pub enum Event {
     /// Respuesta a `Cmd::Deploy`: lo que quedó en la mano y el resto del inventario del jugador falso.
     Deployed { pos: Pos, id: u32, held: Option<ItemStackRef>, extra: Vec<ItemStackRef> },
     /// Respuesta a `Cmd::Assemble`: cuántos bloques levantó; si falló, el motivo (ver [`reason`]). `sails`: bloques
-    /// levantados que cuentan como vela (`ContraptionRules.sails`).
+    /// levantados que cuentan como vela (`ContraptionRules.sails`). `elevator`: solo el ascensor armado.
     Assembled {
         pos: Pos,
         id: u32,
@@ -323,9 +339,14 @@ pub enum Event {
         reason: Option<String>,
         #[serde(default)]
         sails: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        elevator: Option<ElevatorInfo>,
     },
     /// Solo pistón: al avanzar la pose, la estructura entra en un lugar que no está libre.
     Collided { pos: Pos },
+    /// Un actor (el taladro) frenó la estructura del controlador en `pos` (`true`, con la pose en que quedó) o la
+    /// soltó (`false`): mientras tanto el controlador no avanza (`contraption.stalled` de Create).
+    Stalled { pos: Pos, stalled: bool, offset: f32, angle: f32 },
     /// Respuesta a `Cmd::Disassemble` (`id` 0 = el host soltó por su cuenta). Sin `reason`, soltó.
     Disassembled { pos: Pos, id: u32, placed: u32, dropped: u32, reason: Option<String> },
 }
@@ -566,6 +587,20 @@ pub enum ControllerKind {
     StickyPiston,
     /// Rodamiento de molino de viento: como el rodamiento, pero el host exige `ContraptionRules.min_sails` velas.
     Windmill,
+    /// Polea de cuerda: un lineal hacia abajo, como el pistón (choca con el mundo al moverse).
+    RopePulley,
+    /// Polea de ascensor: un lineal hacia abajo que no choca. Sin `start`, el host busca la cabina debajo y exige un
+    /// contacto (`ContraptionRules.contacts`); responde con `Event::Assembled.elevator`.
+    ElevatorPulley,
+}
+
+/// Ascensor armado: `offset`, celdas libres entre la polea y la cabina; `contact` y `facing`, el contacto de la cabina
+/// (posición en el mundo antes de levantarla).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct ElevatorInfo {
+    pub offset: u32,
+    pub contact: Pos,
+    pub facing: Face,
 }
 
 /// Qué hace el recorrido del pistón al topar con un bloque inamovible.
@@ -614,6 +649,14 @@ pub struct ContraptionRules {
     /// Velas que necesita un molino para armar.
     #[serde(default)]
     pub min_sails: u32,
+    /// Bloques del mod que cuentan como contacto de la cabina del ascensor si su `FACING` es horizontal
+    /// (`ElevatorContraption.capture`).
+    #[serde(default)]
+    pub contacts: Vec<String>,
+    /// Bloques del mod que actúan en una contrapción y fijos (`MovementBehaviour` de Create): id -> tipo de actor
+    /// que el host conoce (`"drill"`).
+    #[serde(default)]
+    pub actors: BTreeMap<String, String>,
 }
 
 /// Datos que el host lee de un bloque del mod: `group`, todas las posiciones del grupo (también la propia) de una
@@ -680,4 +723,7 @@ pub mod reason {
     pub const NO_STRUCTURE: &str = "sin estructura";
     /// Molino con menos de `ContraptionRules.min_sails` velas.
     pub const SAILS: &str = "pocas velas";
+    /// Ascensor sin contacto en la cabina, o con más de uno (`ContraptionRules.contacts`).
+    pub const NO_CONTACTS: &str = "sin contactos";
+    pub const TOO_MANY_CONTACTS: &str = "demasiados contactos";
 }

@@ -1,6 +1,6 @@
 --- a/src/main/java/org/bukkit/craftbukkit/Main.java
 +++ b/src/main/java/org/bukkit/craftbukkit/Main.java
-@@ -139,6 +_,14 @@
+@@ -139,6 +_,18 @@
                          .defaultsTo(new File[] {})
                          .describedAs("Plugin directory");
  
@@ -12,6 +12,36 @@
 +                    .describedAs("Yml file");
 +                // Purpur end - Purpur config files
 +
++                // DrakesPurpur start - Multi-engine launcher flags
++                this.accepts("select-mode", "Show DrakesPurpur interactive mode and version selector");
++                this.accepts("no-launcher-menu", "Skip DrakesPurpur interactive launcher menu");
++                // DrakesPurpur end - Multi-engine launcher flags
++
                  this.accepts("server-name", "Name of the server")
                          .withRequiredArg()
                          .ofType(String.class)
+@@ -201,6 +_,20 @@
+                 System.setProperty("library.jansi.version", "Paper"); // Paper - set meaningless jansi version to prevent git builds from crashing on Windows
+                 System.setProperty("jdk.console", "java.base"); // Paper - revert default console provider back to java.base so we can have our own jline
+ 
++                // DrakesPurpur start - Multi-engine launcher & mod compatibility bootstrap
++                var drakesOutcome = org.purpurmc.purpur.launcher.DrakesLauncher.bootstrapFromMain(
++                    options.has("select-mode"),
++                    options.has("no-launcher-menu") || options.has("initSettings"),
++                    args
++                );
++                if (!drakesOutcome.continueNativePurpur()) {
++                    if (drakesOutcome.exitCode() != 0) {
++                        System.exit(drakesOutcome.exitCode());
++                    }
++                    return;
++                }
++                if (drakesOutcome.disablePluginsDir() && !options.has("plugins")) {
++                    java.util.List<String> patched = new java.util.ArrayList<>(java.util.Arrays.asList(args));
++                    patched.add("--plugins");
++                    patched.add("drakes-data/no-plugins");
++                    options = parser.parse(patched.toArray(new String[0]));
++                }
++                // DrakesPurpur end
++
+                 io.papermc.paper.PaperBootstrap.boot(options);
