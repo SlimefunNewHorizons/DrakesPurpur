@@ -27,7 +27,7 @@ public final class DrakesAdminCommand extends Command {
     public DrakesAdminCommand(String name) {
         super(name);
         this.description = "DrakesPurpur Sovereign Kernel Administrator & Diagnostics";
-        this.usageMessage = "/drakes [status | test | security | threads | fastpath | gc | saori | credits | menu | hybrid]";
+        this.usageMessage = "/drakes [status | test | security | threads | fastpath | gc | saori | credits | menu | hybrid | launcher]";
         this.setAliases(Arrays.asList("drakesadmin", "dpurpur"));
         this.setPermission("bukkit.command.purpur");
     }
@@ -215,6 +215,35 @@ public final class DrakesAdminCommand extends Command {
             return org.purpurmc.purpur.hybrid.HybridAdmin.handle(sender, Arrays.copyOfRange(args, 1, args.length));
         }
 
+        // Multi-engine launcher status: /drakes launcher
+        if (args[0].equalsIgnoreCase("launcher")) {
+            var out = org.purpurmc.purpur.launcher.DrakesLauncher.lastOutcome();
+            sender.sendMessage(ChatColor.GOLD + "=== DrakesPurpur Launcher ===");
+            if (out == null) {
+                var cfg = org.purpurmc.purpur.launcher.LauncherConfig.load(org.purpurmc.purpur.launcher.LauncherConfig.DEFAULT_PATH);
+                if (cfg == null) cfg = org.purpurmc.purpur.launcher.LauncherConfig.defaultNative();
+                sender.sendMessage(ChatColor.WHITE + "Modo: " + ChatColor.YELLOW + cfg.mode().title());
+                sender.sendMessage(ChatColor.WHITE + "Cargador: " + ChatColor.AQUA + cfg.primaryLoader().displayName());
+                sender.sendMessage(ChatColor.WHITE + "Version MC: " + ChatColor.GREEN + cfg.version().mcVersion());
+            } else {
+                var cfg = out.config();
+                sender.sendMessage(ChatColor.WHITE + "Modo: " + ChatColor.YELLOW + cfg.mode().title());
+                sender.sendMessage(ChatColor.WHITE + "Cargador: " + ChatColor.AQUA + cfg.primaryLoader().displayName()
+                    + (cfg.secondaryLoader() != org.purpurmc.purpur.launcher.ModLoader.NONE ? " + " + cfg.secondaryLoader().displayName() : ""));
+                sender.sendMessage(ChatColor.WHITE + "Version MC: " + ChatColor.GREEN + cfg.version().mcVersion());
+                sender.sendMessage(ChatColor.WHITE + "Motor: " + ChatColor.GRAY + out.plan().summary());
+                if (out.report() != null) {
+                    sender.sendMessage(ChatColor.WHITE + "Mods: " + ChatColor.AQUA + out.report().mods().size()
+                        + ChatColor.GRAY + " (mitigados=" + out.report().mitigatedCount()
+                        + ", avisos=" + out.report().warningCount()
+                        + ", criticos=" + out.report().criticalCount() + ")");
+                    sender.sendMessage(ChatColor.GRAY + "Reporte: " + out.report().reportPath());
+                }
+            }
+            sender.sendMessage(ChatColor.GRAY + "Para cambiar de cargador o version reinicia con --select-mode o borra drakes-data/launcher.yml.");
+            return true;
+        }
+
         // In-game GUI menu
         if (args[0].equalsIgnoreCase("menu") || args[0].equalsIgnoreCase("gui")) {
             if (!(sender instanceof Player player)) {
@@ -253,13 +282,14 @@ public final class DrakesAdminCommand extends Command {
         sender.sendMessage(ChatColor.YELLOW + "/drakes saori" + ChatColor.GRAY + " status|check|test - Integracion directa con SAORI.");
         sender.sendMessage(ChatColor.YELLOW + "/drakes menu" + ChatColor.GRAY + " - Abre el panel interactivo visual (GUI).");
         sender.sendMessage(ChatColor.YELLOW + "/drakes hybrid" + ChatColor.GRAY + " [status|info|chunks|workers|benchmark|diagnostics|gui|help] - Horizon Hybrid Engine (experimental).");
+        sender.sendMessage(ChatColor.YELLOW + "/drakes launcher" + ChatColor.GRAY + " - Modo, cargador, version y reporte de compatibilidad de mods.");
         return true;
     }
 
     @Override
     public List<String> tabComplete(CommandSender sender, String alias, String[] args) throws IllegalArgumentException {
         if (args.length == 1) {
-            return Arrays.asList("status", "test", "security", "credits", "threads", "fastpath", "gc", "saori", "menu", "hybrid")
+            return Arrays.asList("status", "test", "security", "credits", "threads", "fastpath", "gc", "saori", "menu", "hybrid", "launcher")
                     .stream()
                     .filter(sub -> sub.startsWith(args[0].toLowerCase()))
                     .collect(Collectors.toList());

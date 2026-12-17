@@ -38,6 +38,7 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 
 /**
  * El lado del host de las contrapciones: arma ({@code Cmd::Assemble}), guarda la pose ({@code Cmd::SetContraption}),
@@ -58,6 +59,9 @@ public final class ContraptionHost {
         /** Manda la lista al jugador en partes de a lo sumo 1048556 bytes (canal {@code drakes:contraption_list}). */
         void sendList(ServerPlayer player, long controller, int version, byte[] list);
 
+        /** Manda el resaltado {@code {item, boxes}} al jugador (canal {@code drakes:highlight}); el pegamento lo usa. */
+        default void highlight(ServerPlayer player, String json) {}
+
         /** Como {@link #loading(Level, BlockPos, String)}, con cómo volvió el bloque ({@code Event::Loaded.moved}). */
         default void loading(Level level, BlockPos pos, String data, JsonObject moved) {
             loading(level, pos, data);
@@ -77,7 +81,10 @@ public final class ContraptionHost {
     public static final int REQUEST_GAP = 100;
     static final String NO_CHUNK = "chunk sin cargar", NOTHING = "nada que mover", NO_CONTROLLER = "sin controlador",
         ALREADY = "ya armado", TOO_BIG = "demasiados datos", STUCK = "trabado", WAIT = "esperando",
-        NO_STRUCTURE = "sin estructura", SAILS = "pocas velas";
+        NO_STRUCTURE = "sin estructura", SAILS = "pocas velas", NO_CONTACTS = "sin contactos",
+        TOO_MANY_CONTACTS = "demasiados contactos";
+    /** Largo máximo de la soga del ascensor ({@code maxRopeLength} de Create). */
+    static final int MAX_ROPE = 256;
 
     /** Operaciones (armar o soltar) empezadas en este tick, entre todos los controladores. */
     private static int ops;
@@ -164,7 +171,7 @@ public final class ContraptionHost {
         else if (armed.containsKey(level)) armed.get(level).remove(pos);
     }
 
-    private static void touched(ServerLevel level, BlockPos pos, RustBlockEntity be) {
+    static void touched(ServerLevel level, BlockPos pos, RustBlockEntity be) {
         be.setChanged();
         BlockState s = level.getBlockState(pos);
         level.sendBlockUpdated(pos, s, s, Block.UPDATE_CLIENTS);
@@ -172,10 +179,13 @@ public final class ContraptionHost {
 
     // ------------------------------------------------------------------ armar
 
-    /** {@code sails}: velas de la estructura armada (el molino de create-rs saca su velocidad de ahí). */
-    private record Assembled(String reason, int blocks, int sails) {
+    /**
+     * {@code sails}: velas de la estructura armada (el molino de create-rs saca su velocidad de ahí); {@code elevator}:
+     * {@code {offset, contact, facing}} del ascensor, o null.
+     */
+    private record Assembled(String reason, int blocks, int sails, JsonObject elevator) {
         Assembled(String reason, int blocks) {
-            this(reason, blocks, 0);
+            this(reason, blocks, 0, null);
         }
     }
 
@@ -189,6 +199,7 @@ public final class ContraptionHost {
         e.addProperty("blocks", a.blocks());
         e.addProperty("sails", a.sails());
         if (a.reason() != null) e.addProperty("reason", a.reason());
+        if (a.elevator() != null) e.add("elevator", a.elevator());
         out.queue(modId, e);
     }
 
@@ -210,6 +221,18 @@ public final class ContraptionHost {
         Direction forced = c.has("motion") ? Direction.byName(c.get("motion").getAsString()) : null;
         BlockPos origin = pos(c.getAsJsonObject("origin"));
         BlockPos start = c.has("start") ? pos(c.getAsJsonObject("start")) : null;
+        String kind = c.has("kind") ? c.get("kind").getAsString() : "bearing";
+        boolean elevator = "elevator_pulley".equals(kind);
+        if (elevator && start == null) {
+            // `ElevatorPulleyBlockEntity.assemble`: la cabina es el primer bloque con colisión y no reemplazable debajo.
+            for (int i = 1; i <= MAX_ROPE && start == null; i++) {
+                BlockPos p = pos.below(i);
+                if (level.isOutsideBuildHeight(p)) break;
+                BlockState st = level.getBlockState(p);
+                if (!st.getCollisionShape(level, p).isEmpty() && !st.canBeReplaced()) start = p;
+            }
+            if (start == null) return new Assembled(NOTHING, 0);
+        }
         Direction lineDir = null;
         int lineLen = 0;
         boolean lineFails = false;
@@ -237,9 +260,19 @@ public final class ContraptionHost {
         PHASES[P_WALK] = System.nanoTime() - t0;
         if (w.reason() != null) return new Assembled(w.reason(), 0);
         if (w.lift().isEmpty() && w.virtual().isEmpty()) return new Assembled(NOTHING, 0);
-        String kind = c.has("kind") ? c.get("kind").getAsString() : "bearing";
         // `BearingContraption.assemble`: el molino necesita las velas mínimas que manda el mod (`notEnoughSails`).
         if ("windmill".equals(kind) && w.sails() < r.minSails()) return new Assembled(SAILS, 0);
+        // `ElevatorContraption.assemble`: exactamente un contacto mirando a un costado (`noContacts`, `tooManyContacts`).
+        JsonObject lift = null;
+        if (elevator) {
+            if (w.contacts().isEmpty()) return new Assembled(NO_CONTACTS, 0);
+            if (w.contacts().size() > 1) return new Assembled(TOO_MANY_CONTACTS, 0);
+            BlockPos contact = w.contacts().get(0);
+            lift = new JsonObject();
+            lift.addProperty("offset", pos.getY() - start.getY() - 1);
+            lift.add("contact", out.event("assembled", level, contact).get("pos"));
+            lift.addProperty("facing", level.getBlockState(contact).getValue(BlockStateProperties.FACING).getSerializedName());
+        }
         // Pistón: el primer paso no puede chocar (al salir o al volver): si choca, no se levanta nada.
         // Sin `motion` (mensajes viejos) solo se revisa en el sentido de la línea.
         Direction motion = forced != null ? forced : lineDir;
@@ -248,6 +281,7 @@ public final class ContraptionHost {
         long t1 = System.nanoTime();
         PHASES[P_STUCK] = t1 - t0;
         CompoundTag tag = Lifter.capture(level, origin, w.lift(), w.virtual());
+        if (!w.glue().isEmpty()) tag.put("glue", Glue.capture(w.glue(), origin, w.lift()));
         long t2 = System.nanoTime();
         PHASES[P_CAPTURE] = t2 - t1;
         if (size(tag) > MAX_NBT) return new Assembled(TOO_BIG, 0);
@@ -260,6 +294,7 @@ public final class ContraptionHost {
         // La lista sale en este tick, antes de los cambios de bloque (que van al final del tick).
         for (ServerPlayer p : following(level, pos)) out.sendList(p, pos.asLong(), version, list);
         Lifter.remove(level, w.lift(), fragile(modId, out), p -> {});
+        w.glue().forEach(Glue.of(level)::remove);
         s.structure = tag;
         s.version = version;
         s.armed = true;
@@ -275,7 +310,7 @@ public final class ContraptionHost {
         s.checked = Float.NaN;
         touched(level, pos, be);
         tracked(level, pos, true);
-        return new Assembled(null, w.lift().size() + w.virtual().size(), w.sails());
+        return new Assembled(null, w.lift().size() + w.virtual().size(), w.sails(), lift);
     }
 
     /**
@@ -309,7 +344,13 @@ public final class ContraptionHost {
 
     /** Lo que el recorrido lee de los bloques del mod del mundo: controladores armados, grupos y datos sin confirmar. */
     private static ContraptionWalk.ModBlocks mods(ServerLevel level) {
+        Glue glue = Glue.of(level);
         return new ContraptionWalk.ModBlocks() {
+            @Override
+            public Glue.Box glued(BlockPos p, Direction d) {
+                return glue.glued(p, d);
+            }
+
             @Override
             public boolean isMod(BlockState s) {
                 return s.getBlock() instanceof RustBlock;
@@ -348,6 +389,9 @@ public final class ContraptionHost {
         for (BlockPos p : cells) {
             BlockPos n = p.relative(move);
             if (cells.contains(n) || n.equals(controller)) continue;
+            // Un actor no choca con lo que puede romper o cosechar (`isCollidingWithWorld`): el taladro contra la piedra.
+            String kind = Actors.KINDS.get(level.getBlockState(p).getBlock());
+            if (kind != null && level.isInWorldBounds(n) && level.hasChunkAt(n) && Actors.clears(level, kind, n)) continue;
             if (!level.isInWorldBounds(n) || !level.hasChunkAt(n) || !level.getBlockState(n).getCollisionShape(level, n).isEmpty()) {
                 return true;
             }
@@ -457,6 +501,8 @@ public final class ContraptionHost {
         RustBlockEntity be = controller(level, pos);
         if (be == null || be.contraption().structure == null) return;
         ContraptionState s = be.contraption();
+        // Frenada por un actor: el host tiene la pose hasta avisar que sigue (create-rs aún no vio el `stalled`).
+        if (s.stalled) return;
         s.offset = c.get("offset").getAsFloat();
         s.angle = c.get("angle").getAsFloat();
         s.axis = c.get("axis").getAsString();
@@ -489,6 +535,7 @@ public final class ContraptionHost {
             if (why == null) {
                 placed = Lifter.place(level, s.structure, t, pos, null, fragile(modId, out), hooks(level, t, modId, out));
                 s.clear();
+                Actors.forget(level, pos);
                 touched(level, pos, be);
                 tracked(level, pos, false);
                 ops++;
@@ -562,7 +609,7 @@ public final class ContraptionHost {
                 for (BlockPos rel : cells) {
                     if (set.contains(rel.relative(face))) continue;
                     BlockPos at = origin.offset(rel).relative(dir, l);
-                    if (at.equals(pos) || free(level, at)) continue;
+                    if (at.equals(pos) || free(level, at) || Actors.breaks(level, pos, rel, at)) continue;
                     s.offset = forward ? l - 1 : l + 1;
                     s.checked = s.offset;
                     s.track = new float[0];
@@ -591,6 +638,41 @@ public final class ContraptionHost {
     }
 
     /** Fin del tick: choque de los pistones armados, sueltas de controladores quitados y presupuesto. */
+    /** {@code aboveGroundTickCount} de la conexión: privado en vanilla y en Paper, con el mismo nombre. */
+    private static final java.lang.reflect.Field FLYING = flyingField();
+
+    private static java.lang.reflect.Field flyingField() {
+        try {
+            java.lang.reflect.Field f = net.minecraft.server.network.ServerGamePacketListenerImpl.class.getDeclaredField("aboveGroundTickCount");
+            f.setAccessible(true);
+            return f;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            System.getLogger("drakes").log(System.Logger.Level.WARNING, "sin aboveGroundTickCount: pararse sobre una estructura puede echar por volar", e);
+            return null;
+        }
+    }
+
+    /**
+     * El server ve en el aire a quien está parado sobre una estructura (no está en su mundo): a los jugadores cerca no los
+     * echa por volar ni les suma caída (como {@code ContraptionCollider} de Create).
+     */
+    private static void riders(ServerLevel level, ContraptionState s) {
+        if (level.players().isEmpty()) return;
+        net.minecraft.world.phys.Vec3 center = ContraptionPose.of(s, s.pose(level.getGameTime()))
+            .toWorld(net.minecraft.world.phys.Vec3.atCenterOf(BlockPos.of(s.origin)));
+        double r = s.radius() + 3;
+        for (ServerPlayer p : level.players()) {
+            if (p.connection == null || p.position().distanceToSqr(center) >= r * r) continue;
+            p.resetFallDistance();
+            if (FLYING == null) continue;
+            try {
+                FLYING.setInt(p.connection, 0);
+            } catch (IllegalAccessException e) {
+                throw new IllegalStateException(e); // no pasa: setAccessible ya lo abrió
+            }
+        }
+    }
+
     public static void endTick(Out out) {
         try {
             for (Map.Entry<ServerLevel, Set<BlockPos>> e : armed.entrySet()) {
@@ -598,9 +680,16 @@ public final class ContraptionHost {
                     RustBlockEntity be = controller(e.getKey(), pos);
                     if (be == null || be.contraption().structure == null) {
                         e.getValue().remove(pos);
-                    } else if (be.contraption().kind.endsWith("piston")) {
-                        pistonTick(e.getKey(), pos, be, out);
+                        Actors.forget(e.getKey(), pos);
+                        continue;
                     }
+                    Actors.tick(e.getKey(), pos, be, out);
+                    // Un actor pudo romper el controlador: su suelta ya está encolada.
+                    if (be.isRemoved()) continue;
+                    // Los lineales (pistones y polea de cuerda) chocan con el mundo al moverse.
+                    String kind = be.contraption().kind;
+                    if (kind.endsWith("piston") || kind.equals("rope_pulley")) pistonTick(e.getKey(), pos, be, out);
+                    riders(e.getKey(), be.contraption());
                 }
             }
             armed.values().removeIf(Set::isEmpty); // no retener mundos viejos (cambio de mundo en un solo jugador)
@@ -634,6 +723,7 @@ public final class ContraptionHost {
         Lifter.Placed p = Lifter.place(r.level(), s.structure, t, r.pos(), r.pos(), fragile(r.modId(), out),
             hooks(r.level(), t, r.modId(), out));
         s.clear();
+        Actors.forget(r.level(), r.pos());
         if (r.modId() != null) {
             JsonObject e = out.event("disassembled", r.level(), r.pos());
             e.addProperty("id", 0);
@@ -653,6 +743,7 @@ public final class ContraptionHost {
             asked.clear();
             rules.clear();
             EMPTY_UPDATE.clear();
+            Actors.clear();
             ops = 0;
         }
     }

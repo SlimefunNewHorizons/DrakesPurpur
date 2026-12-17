@@ -54,6 +54,16 @@ impl ModContext {
         self.reg.contraption = Some(r);
     }
 
+    /// Archivo propio del data pack (texto JSON), p. ej. `data/create/damage_type/x.json`; lo generado no lo pisa.
+    pub fn add_data(&mut self, path: &str, text: &str) {
+        self.reg.data.insert(path.to_owned(), text.to_owned());
+    }
+
+    /// Texto propio en el idioma generado de `ns` (todos los idiomas, como los nombres), p. ej. un mensaje de muerte.
+    pub fn add_text(&mut self, ns: &str, key: &str, text: &str) {
+        self.reg.texts.entry(ns.to_owned()).or_default().insert(key.to_owned(), text.to_owned());
+    }
+
     pub fn log(&self, msg: &str) {
         if let (Some(f), Ok(c)) = (self.log, CString::new(msg)) {
             f(c.as_ptr());
@@ -75,6 +85,14 @@ impl ModContext {
     #[doc(hidden)]
     pub fn contraption_rules(&self) -> Option<&ContraptionRules> {
         self.reg.contraption.as_ref()
+    }
+    #[doc(hidden)]
+    pub fn registered_data(&self) -> &std::collections::BTreeMap<String, String> {
+        &self.reg.data
+    }
+    #[doc(hidden)]
+    pub fn registered_texts(&self) -> &std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>> {
+        &self.reg.texts
     }
     #[doc(hidden)]
     pub fn has_asset(&self, path: &str) -> bool {
@@ -162,6 +180,7 @@ mod tests {
                 parts: vec![],
                 value: None,
                 cog: None,
+                rotor_pivot: None,
             });
             ctx.add_asset("assets/test/models/item/block.json", b"{\"parent\":\"x\"}");
         }
@@ -210,6 +229,20 @@ mod tests {
         assert_eq!(b.model_facing, None);
         let ev: Event = serde_json::from_str(r#"{"type":"redstone","pos":{"world":"w","x":0,"y":0,"z":0},"power":7}"#).unwrap();
         assert_eq!(ev, Event::Redstone { pos: Pos::new("w", 0, 0, 0), power: 7 });
+    }
+
+    #[test]
+    fn rotor_pivot_is_opt_in() {
+        let b: BlockDef = serde_json::from_str(
+            r#"{"id":"a:b","item":"a:b","model":null,"rotor_model":null,"senses_fluid":false}"#,
+        )
+        .unwrap();
+        assert_eq!(b.rotor_pivot, None);
+        let b: BlockDef = serde_json::from_str(
+            r#"{"id":"a:b","item":"a:b","model":null,"rotor_model":"a:r","senses_fluid":false,"rotor_pivot":[8,6,9]}"#,
+        )
+        .unwrap();
+        assert_eq!(b.rotor_pivot, Some([8.0, 6.0, 9.0]));
     }
 
     #[test]
@@ -494,8 +527,19 @@ mod tests {
     }
 
     #[test]
+    fn item_glue_durability_default() {
+        let old: ItemDef = serde_json::from_str(r#"{"id":"m:w","name":"W","model":"m:item/w"}"#).unwrap();
+        assert!(!old.glue);
+        assert_eq!(old.durability, 0);
+        assert!(!serde_json::to_string(&old).unwrap().contains("glue"));
+        let g: ItemDef = serde_json::from_str(r#"{"id":"m:g","name":"G","model":"m:item/g","glue":true,"durability":99}"#).unwrap();
+        assert!(g.glue);
+        assert_eq!(g.durability, 99);
+    }
+
+    #[test]
     fn tools_roundtrip() {
-        let item = ItemDef { id: "m:g".into(), name: "G".into(), model: "m:item/g".into(), head: true, tool: false, selects: Vec::new() };
+        let item = ItemDef { id: "m:g".into(), name: "G".into(), model: "m:item/g".into(), head: true, tool: false, selects: Vec::new(), glue: false, durability: 0 };
         let s = serde_json::to_string(&item).unwrap();
         assert_eq!(serde_json::from_str::<ItemDef>(&s).unwrap(), item, "{s}");
         let old: ItemDef = serde_json::from_str(r#"{"id":"m:w","name":"W","model":"m:item/w"}"#).unwrap();
@@ -637,7 +681,10 @@ mod tests {
         ))
         .unwrap();
         let pos = Pos::new("world", 1, 2, 3);
-        assert_eq!(ev, Event::Assembled { pos: pos.clone(), id: 4, ok: false, blocks: 0, reason: Some("esperando".into()), sails: 0 });
+        assert_eq!(
+            ev,
+            Event::Assembled { pos: pos.clone(), id: 4, ok: false, blocks: 0, reason: Some("esperando".into()), sails: 0, elevator: None }
+        );
         let ev: Event = serde_json::from_str(&format!(r#"{{"type":"collided","pos":{POS}}}"#)).unwrap();
         assert_eq!(ev, Event::Collided { pos: pos.clone() });
         let ev: Event = serde_json::from_str(&format!(
@@ -669,6 +716,8 @@ mod tests {
                     sails: vec![],
                     side_attached: vec![],
                     min_sails: 0,
+                    contacts: vec![],
+                    actors: Default::default(),
                 });
             }
             fn on_step(&mut self, _: u64, _: Vec<Event>, _: &mut Vec<Cmd>) {}
@@ -680,6 +729,45 @@ mod tests {
         assert_eq!(v["contraption"]["fragile"][0], "#minecraft:flowers");
         let none = serde_json::to_value(wire::Registration::default()).unwrap();
         assert!(none["contraption"].is_null());
+    }
+
+    #[test]
+    fn stalled_event_json() {
+        let ev: Event = serde_json::from_str(&format!(
+            r#"{{"type":"stalled","pos":{POS},"stalled":true,"offset":1.5,"angle":90.0}}"#
+        ))
+        .unwrap();
+        let want = Event::Stalled { pos: Pos::new("world", 1, 2, 3), stalled: true, offset: 1.5, angle: 90.0 };
+        assert_eq!(ev, want);
+        assert_eq!(serde_json::from_value::<Event>(serde_json::to_value(&want).unwrap()).unwrap(), want);
+    }
+
+    #[test]
+    fn rules_actors_default() {
+        let base = r#""immovable":[],"fragile":[],"max_blocks":1,"max_poles":1,"max_line":1"#;
+        let r: ContraptionRules = serde_json::from_str(&format!("{{{base}}}")).unwrap();
+        assert!(r.actors.is_empty());
+        let r: ContraptionRules =
+            serde_json::from_str(&format!(r#"{{{base},"actors":{{"create:mechanical_drill":"drill"}}}}"#)).unwrap();
+        assert_eq!(r.actors.get("create:mechanical_drill").map(String::as_str), Some("drill"));
+    }
+
+    #[test]
+    fn add_data_and_text_reach_packs() {
+        let mut ctx = ModContext::new(None);
+        ctx.add_data("data/t/damage_type/x.json", r#"{"message_id":"t.x"}"#);
+        ctx.add_text("t", "death.attack.t.x", "%1$s murió");
+        assert_eq!(ctx.registered_data()["data/t/damage_type/x.json"], r#"{"message_id":"t.x"}"#);
+        assert_eq!(ctx.registered_texts()["t"]["death.attack.t.x"], "%1$s murió");
+        let mut reg = ctx.reg;
+        reg.generate("t");
+        assert_eq!(reg.data["data/t/damage_type/x.json"], r#"{"message_id":"t.x"}"#);
+        for code in ["es_es", "en_us"] {
+            let lang: serde_json::Value = serde_json::from_str(&reg.generated[&format!("assets/t/lang/{code}.json")]).unwrap();
+            assert_eq!(lang["death.attack.t.x"], "%1$s murió");
+        }
+        // Los textos no viajan en el registro: ya están en el idioma generado.
+        assert!(serde_json::to_value(&reg).unwrap().get("texts").is_none());
     }
 
     #[test]
@@ -761,7 +849,7 @@ mod tests {
     #[test]
     fn stage3_messages_roundtrip() {
         let pos = || Pos::new("w", 0, 0, 0);
-        let ev = Event::Assembled { pos: pos(), id: 2, ok: true, blocks: 30, reason: None, sails: 16 };
+        let ev = Event::Assembled { pos: pos(), id: 2, ok: true, blocks: 30, reason: None, sails: 16, elevator: None };
         let v = serde_json::to_value(&ev).unwrap();
         assert_eq!(v["sails"], 16);
         assert_eq!(serde_json::from_value::<Event>(v).unwrap(), ev);
@@ -785,11 +873,57 @@ mod tests {
             sails: vec!["#minecraft:wool".into()],
             side_attached: vec!["create:white_sail".into()],
             min_sails: 8,
+            contacts: vec![],
+            actors: Default::default(),
         };
         let v = serde_json::to_value(&r).unwrap();
         assert_eq!(v["min_sails"], 8);
         assert_eq!(v["side_attached"][0], "create:white_sail");
         assert_eq!(serde_json::from_value::<ContraptionRules>(v).unwrap(), r);
+    }
+
+    #[test]
+    fn rope_pulley_kind() {
+        assert_eq!(serde_json::to_value(ControllerKind::RopePulley).unwrap(), "rope_pulley");
+        assert_eq!(serde_json::from_str::<ControllerKind>(r#""rope_pulley""#).unwrap(), ControllerKind::RopePulley);
+    }
+
+    #[test]
+    fn elevator_pulley_kind() {
+        assert_eq!(serde_json::to_value(ControllerKind::ElevatorPulley).unwrap(), "elevator_pulley");
+        assert_eq!(serde_json::from_str::<ControllerKind>(r#""elevator_pulley""#).unwrap(), ControllerKind::ElevatorPulley);
+    }
+
+    #[test]
+    fn assembled_elevator_info() {
+        let ev: Event = serde_json::from_str(&format!(
+            r#"{{"type":"assembled","pos":{POS},"id":3,"ok":true,"blocks":4,"reason":null,
+                "elevator":{{"offset":2,"contact":{POS},"facing":"east"}}}}"#
+        ))
+        .unwrap();
+        let Event::Assembled { elevator: Some(e), .. } = &ev else { panic!("{ev:?}") };
+        assert_eq!((e.offset, e.facing), (2, Face::East));
+        assert_eq!(serde_json::from_value::<Event>(serde_json::to_value(&ev).unwrap()).unwrap(), ev);
+        // Sin el campo (los demás controladores): None, y no se manda.
+        let old: Event = serde_json::from_str(&format!(
+            r#"{{"type":"assembled","pos":{POS},"id":1,"ok":true,"blocks":3,"reason":null}}"#
+        ))
+        .unwrap();
+        assert!(matches!(old, Event::Assembled { elevator: None, .. }), "{old:?}");
+        assert!(serde_json::to_value(&old).unwrap().get("elevator").is_none());
+        assert_eq!((reason::NO_CONTACTS, reason::TOO_MANY_CONTACTS), ("sin contactos", "demasiados contactos"));
+    }
+
+    #[test]
+    fn rules_contacts_default() {
+        let r: ContraptionRules =
+            serde_json::from_str(r#"{"immovable":[],"fragile":[],"max_blocks":979,"max_poles":64,"max_line":16}"#).unwrap();
+        assert!(r.contacts.is_empty());
+        let r: ContraptionRules = serde_json::from_str(
+            r#"{"immovable":[],"fragile":[],"max_blocks":979,"max_poles":64,"max_line":16,"contacts":["create:redstone_contact"]}"#,
+        )
+        .unwrap();
+        assert_eq!(r.contacts, ["create:redstone_contact"]);
     }
 
     #[test]

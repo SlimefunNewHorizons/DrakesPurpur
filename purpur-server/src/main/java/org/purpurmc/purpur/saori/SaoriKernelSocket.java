@@ -93,6 +93,7 @@ public final class SaoriKernelSocket {
     }
 
     public static void dispatchChat(String playerUuid, String playerName, String message, String worldName) {
+        if (!enabled) return;
         JsonObject o = new JsonObject();
         o.addProperty("uuid", playerUuid);
         o.addProperty("player", playerName);
@@ -102,6 +103,7 @@ public final class SaoriKernelSocket {
     }
 
     public static void dispatchFault(String component, String details, String trace) {
+        if (!enabled) return;
         JsonObject o = new JsonObject();
         o.addProperty("component", component);
         o.addProperty("details", details);
@@ -110,6 +112,7 @@ public final class SaoriKernelSocket {
     }
 
     public static void dispatchTelemetry(double tps, double mspt, int onlinePlayers, long freeMemoryMb) {
+        if (!enabled) return;
         JsonObject o = new JsonObject();
         o.addProperty("tps", Math.round(tps * 100) / 100.0);
         o.addProperty("mspt", Math.round(mspt * 100) / 100.0);

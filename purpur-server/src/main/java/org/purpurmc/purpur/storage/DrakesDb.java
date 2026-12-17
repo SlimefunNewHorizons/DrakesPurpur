@@ -44,15 +44,18 @@ public final class DrakesDb {
     /** Ruta de la base; {@code -Ddrakes.db.path} la sustituye (pruebas con datos temporales). */
     private static final String PATH = System.getProperty("drakes.db.path", "drakes-data/kernel.db");
     private static final int MAX_BATCH = 500;
+    private static final int MAX_QUEUE = 16_384;
 
     private static volatile DrakesDb instance;
 
-    private final BlockingQueue<SqlWork> queue = new LinkedBlockingQueue<>();
+    private final BlockingQueue<SqlWork> queue = new LinkedBlockingQueue<>(MAX_QUEUE);
     private final Connection writeConn;
     private final Connection readConn;
     private final Thread writer;
     private final AtomicLong committed = new AtomicLong();
     private final AtomicLong failed = new AtomicLong();
+    private final AtomicLong dropped = new AtomicLong();
+    private volatile long lastDropLogMs;
     private volatile boolean running = true;
 
     private DrakesDb() throws SQLException, ClassNotFoundException {
@@ -78,6 +81,9 @@ public final class DrakesDb {
             st.execute("PRAGMA journal_mode = WAL");
             st.execute("PRAGMA synchronous = NORMAL");
             st.execute("PRAGMA busy_timeout = 5000");
+            st.execute("PRAGMA cache_size = -4000");
+            st.execute("PRAGMA temp_store = MEMORY");
+            st.execute("PRAGMA wal_autocheckpoint = 1000");
         }
         return c;
     }
@@ -99,10 +105,15 @@ public final class DrakesDb {
         }
     }
 
-    /** Encola una escritura asíncrona; no bloquea el hilo del servidor. */
+    /** Encola una escritura asíncrona; no bloquea el hilo del servidor ni crece sin límite. */
     public void write(SqlWork work) {
-        if (running) {
-            queue.add(work);
+        if (running && work != null && !queue.offer(work)) {
+            long total = dropped.incrementAndGet();
+            long now = System.currentTimeMillis();
+            if (now - lastDropLogMs > 30_000L) {
+                lastDropLogMs = now;
+                LOGGER.warning("[DrakesDb] Cola llena (" + MAX_QUEUE + "); escritura descartada (total descartados=" + total + ")");
+            }
         }
     }
 
@@ -129,7 +140,7 @@ public final class DrakesDb {
     }
 
     public String stats() {
-        return "cola=" + queue.size() + ", commit=" + committed.get() + ", fallos=" + failed.get();
+        return "cola=" + queue.size() + "/" + MAX_QUEUE + ", commit=" + committed.get() + ", fallos=" + failed.get() + ", descartados=" + dropped.get();
     }
 
     private void drainLoop() {

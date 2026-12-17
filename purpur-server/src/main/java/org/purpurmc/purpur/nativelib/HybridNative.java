@@ -26,13 +26,17 @@ public final class HybridNative {
     public static final int ABI = 1;
 
     public record Settings(boolean enabled, String dir, boolean bits, boolean noise, boolean region,
-                           int minBatch) {
+                           int minBatch, boolean offHeapCache) {
+        public Settings(boolean enabled, String dir, boolean bits, boolean noise, boolean region, int minBatch) {
+            this(enabled, dir, bits, noise, region, minBatch, enabled);
+        }
+
         public static Settings off() {
-            return new Settings(false, "natives", false, false, false, 2048);
+            return new Settings(false, "natives", false, false, false, 2048, false);
         }
     }
 
-    private static volatile boolean bitsOn, noiseOn, regionOn;
+    private static volatile boolean bitsOn, noiseOn, regionOn, offHeapCacheOn;
     private static volatile int minBatch = 2048;
     private static volatile Natives natives;
     private static volatile boolean initialized;
@@ -75,6 +79,7 @@ public final class HybridNative {
             bitsOn = s.bits();
             noiseOn = s.noise();
             regionOn = s.region();
+            offHeapCacheOn = s.offHeapCache() && n.hasCache;
             LOG.info("[Hybrid] " + status() + " lib=" + lib);
         } catch (Throwable t) {
             LOG.warning("[Hybrid] no se pudo enlazar (" + t + "); se usa Java.");
@@ -100,12 +105,12 @@ public final class HybridNative {
     /** Solo para tests/benchmarks: permite re-inicializar. */
     public static synchronized void resetForTests() {
         initialized = false;
-        bitsOn = noiseOn = regionOn = false;
+        bitsOn = noiseOn = regionOn = offHeapCacheOn = false;
         natives = null;
     }
 
     public static String status() {
-        return "bits=" + bitsOn + " noise=" + noiseOn + " region=" + regionOn + " minBatch=" + minBatch;
+        return "bits=" + bitsOn + " noise=" + noiseOn + " region=" + regionOn + " offheap-cache=" + offHeapCacheOn + " minBatch=" + minBatch;
     }
 
     private static Path find(String dir) {
@@ -283,6 +288,115 @@ public final class HybridNative {
         return noiseOn && natives != null && n >= minBatch;
     }
 
+    // ---- Cache LRU comprimida off-heap (Rust) ----------------------------------------------------
+
+    public static final int ERR_ARG = -2;
+    public static final int ERR_RANGE = -3;
+    public static final int ERR_FORMAT = -4;
+    public static final int ERR_NOT_FOUND = -6;
+
+    public static boolean offHeapCacheActive() {
+        Natives n = natives;
+        return offHeapCacheOn && n != null && n.hasCache;
+    }
+
+    /** Crea un cache nativo off-heap; devuelve handle &gt; 0 o &lt;= 0 si no esta disponible. */
+    public static long cacheCreate(long maxBytes, int maxEntries) {
+        Natives n = natives;
+        if (!offHeapCacheOn || n == null || !n.hasCache) return -1L;
+        try {
+            return n.cacheCreate(maxBytes, maxEntries);
+        } catch (Throwable t) {
+            offHeapCacheOn = false;
+            recordFailure("cacheCreate", t);
+            LOG.warning("[Hybrid] cacheCreate fallo (" + t + "); offheap-cache pasa a Java.");
+            return -1L;
+        }
+    }
+
+    public static void cacheFree(long handle) {
+        Natives n = natives;
+        if (n == null || !n.hasCache || handle <= 0) return;
+        try {
+            n.cacheFree(handle);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static int cachePut(long handle, long k0, long k1, long k2, byte[] data, int len) {
+        Natives n = natives;
+        if (!offHeapCacheOn || n == null || !n.hasCache || handle <= 0) return ERR_ARG;
+        try {
+            return n.cachePut(handle, k0, k1, k2, data, len);
+        } catch (Throwable t) {
+            offHeapCacheOn = false;
+            recordFailure("cachePut", t);
+            LOG.warning("[Hybrid] cachePut fallo (" + t + "); offheap-cache pasa a Java.");
+            return ERR_ARG;
+        }
+    }
+
+    public static int cacheGet(long handle, long k0, long k1, long k2, byte[] out, int[] outNeeded) {
+        Natives n = natives;
+        if (!offHeapCacheOn || n == null || !n.hasCache || handle <= 0) return ERR_ARG;
+        try {
+            return n.cacheGet(handle, k0, k1, k2, out, outNeeded);
+        } catch (Throwable t) {
+            offHeapCacheOn = false;
+            recordFailure("cacheGet", t);
+            LOG.warning("[Hybrid] cacheGet fallo (" + t + "); offheap-cache pasa a Java.");
+            return ERR_ARG;
+        }
+    }
+
+    public static int cacheRemove(long handle, long k0, long k1, long k2) {
+        Natives n = natives;
+        if (!offHeapCacheOn || n == null || !n.hasCache || handle <= 0) return ERR_ARG;
+        try {
+            return n.cacheRemove(handle, k0, k1, k2);
+        } catch (Throwable t) {
+            offHeapCacheOn = false;
+            recordFailure("cacheRemove", t);
+            return ERR_ARG;
+        }
+    }
+
+    public static int cacheRemoveByPrefix(long handle, long k0, long k1) {
+        Natives n = natives;
+        if (!offHeapCacheOn || n == null || !n.hasCache || handle <= 0) return ERR_ARG;
+        try {
+            return n.cacheRemoveByPrefix(handle, k0, k1);
+        } catch (Throwable t) {
+            offHeapCacheOn = false;
+            recordFailure("cacheRemoveByPrefix", t);
+            return ERR_ARG;
+        }
+    }
+
+    public static int cacheClear(long handle) {
+        Natives n = natives;
+        if (!offHeapCacheOn || n == null || !n.hasCache || handle <= 0) return ERR_ARG;
+        try {
+            return n.cacheClear(handle);
+        } catch (Throwable t) {
+            offHeapCacheOn = false;
+            recordFailure("cacheClear", t);
+            return ERR_ARG;
+        }
+    }
+
+    public static boolean cacheStats(long handle, long[] out8) {
+        Natives n = natives;
+        if (!offHeapCacheOn || n == null || !n.hasCache || handle <= 0 || out8 == null || out8.length < 8) return false;
+        try {
+            return n.cacheStats(handle, out8) == 8;
+        } catch (Throwable t) {
+            offHeapCacheOn = false;
+            recordFailure("cacheStats", t);
+            return false;
+        }
+    }
+
     private static void recordFailure(String what, Throwable t) {
         FAILURES.incrementAndGet();
         lastError = what + ": " + t;
@@ -290,10 +404,10 @@ public final class HybridNative {
 
     /** Estado para /drakes hybrid: lo que la biblioteca y la configuracion realmente tienen ahora. */
     public record Snapshot(boolean initialized, boolean libraryLoaded, String libraryPath, String libraryOrigin, String platform, int libraryAbi, int expectedAbi,
-                           boolean bits, boolean noise, boolean region, int minBatch, long failures, String lastError) {}
+                           boolean bits, boolean noise, boolean region, boolean offHeapCache, int minBatch, long failures, String lastError) {}
 
     public static Snapshot snapshot() {
-        return new Snapshot(initialized, natives != null, libraryPath, libraryOrigin, platformKey(), libraryAbi, ABI, bitsOn, noiseOn, regionOn, minBatch,
+        return new Snapshot(initialized, natives != null, libraryPath, libraryOrigin, platformKey(), libraryAbi, ABI, bitsOn, noiseOn, regionOn, offHeapCacheOn, minBatch,
             FAILURES.get(), lastError);
     }
 
@@ -316,6 +430,8 @@ public final class HybridNative {
 
     private static final class Natives {
         private final MethodHandle abi, pack, unpack, noise, region, nCreate, nFree, nBatch;
+        private final MethodHandle cCreate, cFree, cPut, cGet, cRemove, cRemovePrefix, cClear, cStats;
+        final boolean hasCache;
 
         Natives(Path lib) {
             SymbolLookup lk = SymbolLookup.libraryLookup(lib, Arena.global());
@@ -334,6 +450,53 @@ public final class HybridNative {
             nCreate = l.downcallHandle(lk.find("drakes_noise_create").orElseThrow(), FunctionDescriptor.of(L, A, I), crit);
             nFree = l.downcallHandle(lk.find("drakes_noise_free").orElseThrow(), FunctionDescriptor.ofVoid(L), crit);
             nBatch = l.downcallHandle(lk.find("drakes_normal_noise_batch").orElseThrow(), FunctionDescriptor.of(I, L, A, I, A), crit);
+
+            cCreate = lk.find("drakes_cache_create").map(s -> l.downcallHandle(s, FunctionDescriptor.of(L, L, I))).orElse(null);
+            cFree = lk.find("drakes_cache_free").map(s -> l.downcallHandle(s, FunctionDescriptor.ofVoid(L))).orElse(null);
+            cPut = lk.find("drakes_cache_put").map(s -> l.downcallHandle(s, FunctionDescriptor.of(I, L, L, L, L, A, I), crit)).orElse(null);
+            cGet = lk.find("drakes_cache_get").map(s -> l.downcallHandle(s, FunctionDescriptor.of(I, L, L, L, L, A, I, A), crit)).orElse(null);
+            cRemove = lk.find("drakes_cache_remove").map(s -> l.downcallHandle(s, FunctionDescriptor.of(I, L, L, L, L))).orElse(null);
+            cRemovePrefix = lk.find("drakes_cache_remove_by_prefix").map(s -> l.downcallHandle(s, FunctionDescriptor.of(I, L, L, L))).orElse(null);
+            cClear = lk.find("drakes_cache_clear").map(s -> l.downcallHandle(s, FunctionDescriptor.of(I, L))).orElse(null);
+            cStats = lk.find("drakes_cache_stats").map(s -> l.downcallHandle(s, FunctionDescriptor.of(I, L, A), crit)).orElse(null);
+            hasCache = cCreate != null && cFree != null && cPut != null && cGet != null
+                && cRemove != null && cRemovePrefix != null && cClear != null && cStats != null;
+        }
+
+        long cacheCreate(long maxBytes, int maxEntries) throws Throwable {
+            return (long) cCreate.invokeExact(maxBytes, maxEntries);
+        }
+
+        void cacheFree(long handle) throws Throwable {
+            cFree.invokeExact(handle);
+        }
+
+        int cachePut(long handle, long k0, long k1, long k2, byte[] data, int len) throws Throwable {
+            MemorySegment seg = (data == null || len == 0) ? MemorySegment.NULL : MemorySegment.ofArray(data);
+            return (int) cPut.invokeExact(handle, k0, k1, k2, seg, len);
+        }
+
+        int cacheGet(long handle, long k0, long k1, long k2, byte[] out, int[] outNeeded) throws Throwable {
+            MemorySegment outSeg = (out == null || out.length == 0) ? MemorySegment.NULL : MemorySegment.ofArray(out);
+            int cap = out == null ? 0 : out.length;
+            MemorySegment needSeg = (outNeeded == null || outNeeded.length == 0) ? MemorySegment.NULL : MemorySegment.ofArray(outNeeded);
+            return (int) cGet.invokeExact(handle, k0, k1, k2, outSeg, cap, needSeg);
+        }
+
+        int cacheRemove(long handle, long k0, long k1, long k2) throws Throwable {
+            return (int) cRemove.invokeExact(handle, k0, k1, k2);
+        }
+
+        int cacheRemoveByPrefix(long handle, long k0, long k1) throws Throwable {
+            return (int) cRemovePrefix.invokeExact(handle, k0, k1);
+        }
+
+        int cacheClear(long handle) throws Throwable {
+            return (int) cClear.invokeExact(handle);
+        }
+
+        int cacheStats(long handle, long[] out8) throws Throwable {
+            return (int) cStats.invokeExact(handle, MemorySegment.ofArray(out8));
         }
 
         long normalCreate(byte[] blob) throws Throwable {

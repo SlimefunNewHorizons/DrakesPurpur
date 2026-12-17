@@ -216,6 +216,7 @@ public final class Lifter {
         }
         ContraptionHost.PHASES[ContraptionHost.P_PLACE] = t1 - t0;
         ContraptionHost.PHASES[ContraptionHost.P_NOTIFY_P] = System.nanoTime() - t1;
+        Glue.place(level, structure.getListOrEmpty("glue"), transform);
         return new Placed(placed.size(), dropped);
     }
 

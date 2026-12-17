@@ -3,10 +3,14 @@ package org.purpurmc.purpur.mods;
 
 import com.mojang.serialization.MapCodec;
 import java.util.List;
+import org.purpurmc.purpur.mods.contraption.Actors;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.InsideBlockEffectApplier;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.BlockItem;
@@ -17,6 +21,8 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.BaseEntityBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.BlockEntityTicker;
+import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.StateDefinition;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
@@ -127,6 +133,27 @@ public final class RustBlock extends BaseEntityBlock {
         return new RustBlockEntity(pos, state);
     }
 
+    /** Solo los actores (el taladro) hacen algo cada tick, y solo en el server. */
+    @Override
+    public <T extends BlockEntity> BlockEntityTicker<T> getTicker(Level level, BlockState state, BlockEntityType<T> type) {
+        if (level.isClientSide() || !Actors.KINDS.containsKey(this)) {
+            return null;
+        }
+        return (l, pos, st, be) -> {
+            if (l instanceof ServerLevel sl && be instanceof RustBlockEntity r) {
+                Actors.tickFixed(sl, pos, r);
+            }
+        };
+    }
+
+    @Override
+    protected void entityInside(BlockState state, Level level, BlockPos pos, Entity entity, InsideBlockEffectApplier effects,
+            boolean precise) {
+        if (level instanceof ServerLevel sl && Actors.KINDS.containsKey(this) && level.getBlockEntity(pos) instanceof RustBlockEntity be) {
+            Actors.touchFixed(sl, pos, be, entity);
+        }
+    }
+
     @Override
     protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos, Player player, BlockHitResult hit) {
         if (!level.isClientSide()) {
@@ -169,6 +196,9 @@ public final class RustBlock extends BaseEntityBlock {
         }
         if (def.sensesRedstone() && !level.isClientSide()) {
             ModWorld.get().redstoneChanged(level, pos);
+        }
+        if (Actors.KINDS.containsKey(this) && !level.isClientSide() && level.getBlockEntity(pos) instanceof RustBlockEntity be) {
+            Actors.poke(be);
         }
     }
 }

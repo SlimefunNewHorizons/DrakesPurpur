@@ -99,8 +99,8 @@ public final class HybridAdmin {
         line(s, "Biblioteca Rust", n.libraryLoaded() ? "CARGADA (" + n.libraryPath() + ")" : "no cargada -> todo corre en Java");
         line(s, "Plataforma / origen", n.platform() + " / " + (n.libraryLoaded() ? n.libraryOrigin() : "-"));
         line(s, "ABI (biblioteca / esperada)", n.libraryAbi() + " / " + n.expectedAbi() + (n.libraryLoaded() && n.libraryAbi() != n.expectedAbi() ? "  <-- INCOMPATIBLE" : ""));
-        line(s, "Modo", n.libraryLoaded() && (n.bits() || n.noise() || n.region()) ? "HIBRIDO (aceleraciones activas)" : "JAVA original");
-        line(s, "Aceleraciones", "bits=" + n.bits() + " noise=" + n.noise() + " region=" + n.region() + " min-batch=" + n.minBatch());
+        line(s, "Modo", n.libraryLoaded() && (n.bits() || n.noise() || n.region() || n.offHeapCache()) ? "HIBRIDO (aceleraciones activas)" : "JAVA original");
+        line(s, "Aceleraciones", "bits=" + n.bits() + " noise=" + n.noise() + " region=" + n.region() + " offheap-cache=" + n.offHeapCache() + " min-batch=" + n.minBatch());
         line(s, "Prefetch de chunks", HybridChunkPrefetch.enabled() ? "ACTIVADO" : "desactivado");
         line(s, "Fallback Java", n.failures() == 0 ? "sin incidencias" : n.failures() + " fallo(s); ultimo: " + n.lastError());
         double[] tps = Bukkit.getTPS();
@@ -112,7 +112,7 @@ public final class HybridAdmin {
         header(s, "configuracion");
         var cfg = DrakesPerf_cfg();
         String[] keys = {"hybrid.engine.enabled", "native.hybrid.enabled", "native.hybrid.min-batch", "native.hybrid.bits", "native.hybrid.noise", "native.hybrid.region",
-            "native.hybrid.stats", "native.hybrid.prefetch.enabled", "native.hybrid.prefetch.min-speed", "native.hybrid.prefetch.lead-seconds",
+            "native.hybrid.offheap-cache", "native.hybrid.stats", "native.hybrid.prefetch.enabled", "native.hybrid.prefetch.min-speed", "native.hybrid.prefetch.lead-seconds",
             "native.hybrid.prefetch.max-lookahead-chunks", "native.hybrid.prefetch.max-in-flight", "native.dir"};
         for (String k : keys) line(s, k, String.valueOf(cfg == null ? "(perf.yml no cargado)" : cfg.get(k, "(por defecto)")));
         s.sendMessage(ChatColor.GRAY + "Los cambios en perf.yml requieren REINICIO. La GUI solo conmuta bits y prefetch durante la sesion.");
@@ -140,6 +140,7 @@ public final class HybridAdmin {
             line(s, "Chunks enviados a jugadores", String.valueOf(HybridEvents.CHUNK_SENDS.sum()));
         }
         line(s, "Prefetch", HybridChunkPrefetch.describe());
+        line(s, "ChunkReclaimer", org.purpurmc.purpur.perf.DrakesChunkReclaimer.describe());
         line(s, "Cache LOD (horizon:lod)", org.purpurmc.purpur.hybrid.lod.HorizonLodCache.global().describe());
         line(s, "Bits (Java/Rust)", HybridStats.PACK_JAVA.calls.sum() + "+" + HybridStats.UNPACK_JAVA.calls.sum() + " / " + HybridStats.PACK_NATIVE.calls.sum() + "+" + HybridStats.UNPACK_NATIVE.calls.sum()
             + " llamadas (requiere native.hybrid.stats)");

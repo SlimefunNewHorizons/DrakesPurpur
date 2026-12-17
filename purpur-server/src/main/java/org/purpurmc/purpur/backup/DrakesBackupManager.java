@@ -23,11 +23,18 @@ import org.purpurmc.purpur.perf.DrakesPerf;
  */
 public final class DrakesBackupManager {
     private static final Logger LOGGER = Logger.getLogger("DrakesBackupManager");
-    private static final ScheduledExecutorService SCHEDULER = Executors.newSingleThreadScheduledExecutor(r -> {
-        Thread t = new Thread(r, "Drakes-Backup-Worker");
-        t.setDaemon(true);
-        return t;
-    });
+    private static volatile ScheduledExecutorService scheduler;
+
+    private static synchronized ScheduledExecutorService scheduler() {
+        if (scheduler == null) {
+            scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "Drakes-Backup-Worker");
+                t.setDaemon(true);
+                return t;
+            });
+        }
+        return scheduler;
+    }
 
     private static final File BACKUP_DIR = new File("backups");
     private static final int RETENTION_DAYS = 7;
@@ -78,7 +85,7 @@ public final class DrakesBackupManager {
             if (!next.isAfter(now)) next = next.plusDays(1);
             delayMin = java.time.Duration.between(now, next).toMinutes();
         }
-        SCHEDULER.scheduleAtFixedRate(() -> runScheduled(0), delayMin, 24 * 60, TimeUnit.MINUTES);
+        scheduler().scheduleAtFixedRate(() -> runScheduled(0), delayMin, 24 * 60, TimeUnit.MINUTES);
         LOGGER.info("[BackupManager] Daily 7z backup scheduler active using " + sevenZipBinary + " (first run in " + delayMin + " min, retention: 7 days).");
     }
 
@@ -92,7 +99,7 @@ public final class DrakesBackupManager {
         if (DrakesPerf.enabled() && limit > 0 && attempt < max && DrakesPerf.msptNow() > limit) {
             long m = Math.max(1, DrakesPerf.cfg().getLong("backup.defer-minutes", 10));
             LOGGER.info("[BackupManager] MSPT alto; copia aplazada " + m + " min (" + (attempt + 1) + "/" + max + ")");
-            SCHEDULER.schedule(() -> runScheduled(attempt + 1), m, TimeUnit.MINUTES);
+            scheduler().schedule(() -> runScheduled(attempt + 1), m, TimeUnit.MINUTES);
             return;
         }
         performBackup();
