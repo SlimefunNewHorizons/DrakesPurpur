@@ -1,4 +1,4 @@
-# DrakesPurpur: what runs in production (verified 2026-12-18)
+# DrakesPurpur: what runs in production (verified 2026-12-18; live metrics 2026-12-19)
 
 Purpose: avoid confusion between the branches of this repository. This file describes the state on the day it was written; update it on every production jar change.
 
@@ -27,6 +27,13 @@ Divergence on 2026-12-18: production has 34 commits that `experimental/...` lack
 ## Open work
 - PR #5 (Rust off-heap chunk cache, resource optimizations, multi-engine launcher): on hold. CI fails in `applyPaperServerFilePatches`; base is not the production branch. See the review comment on the PR.
 - Proposal under discussion: a separate repository for mod-capable servers, kept apart from Slimefun and from this production line.
+
+## Live metrics (Dallas, snapshot 2026-12-19 03:31 UTC)
+Source: `/drakes-data/perf-status.json` (read-only) and the Pterodactyl file listing.
+- The jar is still the same one: `/server.jar` is 101,395,697 bytes, identical to the size recorded above (size only; the SHA-256 was not recomputed today). It has been the production jar since 2026-11-30.
+- The process itself restarts every day at 00:00 CLT (scheduled restart), so the JVM uptime is hours, not weeks: 1,599 s at the snapshot. "In production since launch" refers to the jar and the service, not to one continuous process.
+- Right after the restart, with 0 players: TPS 20.0 / 19.95 / 19.98 / 19.97, MSPT 1.97, heap 7,095 of 24,624 MB, 191 GCs (3.8 s total), 458 entities and 645 chunks loaded.
+- A single snapshot with nobody online says nothing about load. Do not quote it as a benchmark; take peak-hour samples before publishing figures.
 
 ## Rules
 - Do not change the production jar from the experimental branches. Only a reviewed PR against `feat/slimefun-native-engine`, tested on staging (TPS, CPU, memory vs the current jar), may produce the next production jar.
