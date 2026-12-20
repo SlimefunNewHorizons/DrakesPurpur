@@ -61,7 +61,7 @@ gradle.lifecycle.beforeProject {
     val purpurChannel = providers.gradleProperty("channel").get().trim()
     val purpurBuildNumber = providers.environmentVariable("BUILD_NUMBER").orNull?.trim()?.toInt()
     val versionString = if (purpurBuildNumber == null) {
-        "$mcVersion.local-SNAPSHOT"
+        "$mcVersion.0"
     } else {
         "$mcVersion.build.$purpurBuildNumber-${purpurChannel.lowercase()}"
     }
