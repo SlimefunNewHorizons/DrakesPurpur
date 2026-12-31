@@ -177,7 +177,9 @@ public final class DrakesEntityGuard {
             if (!e.getPersistentDataContainer().getKeys().isEmpty()) return true;
         } catch (Throwable ignored) {}
         if (e instanceof Trident) return true;
-        if (e instanceof ExperienceOrb orb && orb.getSpawnReason() == ExperienceOrb.SpawnReason.PLAYER_DEATH) return true;
+        // al fundirse, un orbe pierde el origen del otro: la experiencia de una muerte no se distingue, asi que no se borra ninguno
+        if (e instanceof ExperienceOrb) return true;
+        if (e instanceof AbstractArrow && e.getTicksLived() < 600) return true;
         if (e instanceof Item item) {
             // encantados, dañados, renombrados, con contenido o de Slimefun: intocables; el resto, tras 30 s en el suelo
             return item.getItemStack().hasItemMeta() || item.getTicksLived() < 600;
@@ -288,15 +290,25 @@ public final class DrakesEntityGuard {
         }
     }
 
+    /** Mob con la IA pausada por el guard (no por otro plugin). */
+    public static boolean isPaused(Entity e) {
+        return e.getPersistentDataContainer().has(PAUSED);
+    }
+
+    /** Devuelve la IA solo si la quito el guard. */
+    public static boolean restore(Mob mob) {
+        if (!isPaused(mob)) return false;
+        mob.setAware(true);
+        mob.getPersistentDataContainer().remove(PAUSED);
+        return true;
+    }
+
     // shortcut: recorre los mobs cargados en cada muestreo (10 s por defecto); pasar a EntitiesLoadEvent si llega a pesar
     private static void restoreThrottledMobs() {
         int restored = 0;
         for (World w : Bukkit.getWorlds()) {
             for (Mob mob : w.getEntitiesByClass(Mob.class)) {
-                if (!mob.getPersistentDataContainer().has(PAUSED)) continue;
-                mob.setAware(true);
-                mob.getPersistentDataContainer().remove(PAUSED);
-                restored++;
+                if (restore(mob)) restored++;
             }
         }
         if (restored > 0) {

@@ -83,13 +83,16 @@ class DrakesEntityGuardTest {
     }
 
     @Test
-    void tridentsAndDeathExperienceAreNeverRemoved() {
+    void onlyOldStuckArrowsAreRemoved() {
         List<Entity> arrows = many(() -> stuck(Arrow.class)), tridents = many(() -> stuck(Trident.class));
+        List<Entity> fresh = many(() -> stuck(Arrow.class));
+        fresh.forEach(e -> lenient().when(e.getTicksLived()).thenReturn(100));
         List<Entity> farmXp = many(() -> orb(ExperienceOrb.SpawnReason.ENTITY_DEATH));
         List<Entity> deathXp = many(() -> orb(ExperienceOrb.SpawnReason.PLAYER_DEATH));
-        saturate(yml("entity-guard: {enabled: true}"), arrows, tridents, farmXp, deathXp);
+        saturate(yml("entity-guard: {enabled: true}"), arrows, fresh, tridents, farmXp, deathXp);
         arrows.forEach(e -> verify(e).remove());
-        farmXp.forEach(e -> verify(e).remove());
+        fresh.forEach(e -> verify(e, never()).remove());
+        farmXp.forEach(e -> verify(e, never()).remove());
         tridents.forEach(e -> verify(e, never()).remove());
         deathXp.forEach(e -> verify(e, never()).remove());
     }

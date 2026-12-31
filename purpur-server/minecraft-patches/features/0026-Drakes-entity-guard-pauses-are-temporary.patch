@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JackStar6677-1 <pablo.elias.miranda.292003@gmail.com>
+Date: Thu, 31 Dec 2026 08:00:00 -0300
+Subject: [PATCH] Drakes entity guard pauses are temporary
+
+
+diff --git a/net/minecraft/world/entity/ConversionType.java b/net/minecraft/world/entity/ConversionType.java
+index e5e268a1b2e8c1d728d39e66a53a5ad17fa6694f..c2bdbf84a8aeeff105589be3feb30c53156f6679 100644
+--- a/net/minecraft/world/entity/ConversionType.java
++++ b/net/minecraft/world/entity/ConversionType.java
+@@ -73,7 +73,7 @@ public enum ConversionType {
+             if (leashHolder != null) {
+                 from.dropLeash();
+             }
+-            to.aware = from.aware; // Paper - Fix nerfed slime when splitting
++            to.aware = from.aware || org.purpurmc.purpur.perf.DrakesEntityGuard.isPaused(from.getBukkitEntity()); // Paper - Fix nerfed slime when splitting // Drakes - a guard pause is not inherited
+ 
+             ConversionType.convertCommon(from, to, params);
+         }
+diff --git a/net/minecraft/world/entity/Entity.java b/net/minecraft/world/entity/Entity.java
+index a92cacfadbf314d9cc2c8ffa87b9ff0346bb5e9a..68b746ba8387fea32aa264c623d6f28f2f199723 100644
+--- a/net/minecraft/world/entity/Entity.java
++++ b/net/minecraft/world/entity/Entity.java
+@@ -2892,6 +2892,7 @@ public abstract class Entity
+             // CraftBukkit start
+             // Paper - move world parsing/loading to PlayerList#placeNewPlayer
+             this.getBukkitEntity().readBukkitValues(input);
++            if (this instanceof Mob mob && !mob.aware) org.purpurmc.purpur.perf.DrakesEntityGuard.restore((org.bukkit.entity.Mob) mob.getBukkitEntity()); // Drakes - a guard pause ends when the mob is loaded again
+             input.read("Bukkit.invisible", Codec.BOOL).ifPresent(bukkitInvisible -> {
+                 this.setInvisible(bukkitInvisible);
+                 this.persistentInvisibility = bukkitInvisible;

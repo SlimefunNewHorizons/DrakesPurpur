@@ -12,6 +12,9 @@ on:
       suites_ref:
         description: Rama o SHA de Drakes-Suites
         default: 26.x
+      bundle:
+        description: "1 embebe las suites (monolito); 0 arma el motor modular, el que usa Dallas"
+        default: "1"
 
 jobs:
   monolito:
@@ -49,14 +52,14 @@ jobs:
           scripts/empaquetar_monolito.sh "$PWD/suites" "$RUNNER_TEMP/Slimefun.jar"
       - name: Compilar monolito
         env:
-          DRAKES_BUNDLE: "1"
+          DRAKES_BUNDLE: ${{ inputs.bundle || '1' }}
           BUILD_NUMBER: ${{ inputs.build_number || '141' }}
         run: |
           ./gradlew createPaperclipJar --stacktrace
           cd purpur-server/build/libs && sha256sum *.jar | tee SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: monolito-b${{ inputs.build_number || '141' }}
+          name: ${{ inputs.bundle == '0' && 'modular' || 'monolito' }}-b${{ inputs.build_number || '141' }}
           path: |
             purpur-server/build/libs/*.jar
             purpur-server/build/libs/SHA256SUMS
