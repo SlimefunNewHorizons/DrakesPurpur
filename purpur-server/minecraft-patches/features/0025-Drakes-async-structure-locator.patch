@@ -45,6 +45,18 @@ index 075e294333115738b25b64a390df323276cf39f9..cc44c27dcfd0a2042da523ce0bb32f7a
          final ChunkAccess ret = completable.join();
          if (ret == null) {
              throw new IllegalStateException("Chunk not loaded when requested");
+diff --git a/net/minecraft/world/entity/npc/villager/AbstractVillager.java b/net/minecraft/world/entity/npc/villager/AbstractVillager.java
+index 8c55eb2cc6f48643d29b50a12a44be19fd29b4bc..1759f7e257ebf3ea18e01fdbecf6b61d03e3bd07 100644
+--- a/net/minecraft/world/entity/npc/villager/AbstractVillager.java
++++ b/net/minecraft/world/entity/npc/villager/AbstractVillager.java
+@@ -98,6 +98,7 @@ public abstract class AbstractVillager extends AgeableMob implements Npc, Mercha
+ 
+     @Override
+     public void setTradingPlayer(final @Nullable Player player) {
++        if (player != null) org.purpurmc.purpur.perf.DrakesAsyncLocator.updateOffers(this); // Drakes - async structure locator
+         this.tradingPlayer = player;
+     }
+ 
 diff --git a/net/minecraft/world/item/MapItem.java b/net/minecraft/world/item/MapItem.java
 index b75c7a1899ed64653a6d455159fc7c79e03efd77..bd2a73bb10e481578de28f75e194b732fb194fd8 100644
 --- a/net/minecraft/world/item/MapItem.java
@@ -57,6 +69,19 @@ index b75c7a1899ed64653a6d455159fc7c79e03efd77..bd2a73bb10e481578de28f75e194b732
                  data.tickCarriedBy(player, itemStack, null);
              }
  
+diff --git a/net/minecraft/world/item/trading/MerchantOffer.java b/net/minecraft/world/item/trading/MerchantOffer.java
+index 51862ffb746fc064798aa70eed1f4f87a965cdca..ead34343b32b59bf6f7431f9d75a826105d2413d 100644
+--- a/net/minecraft/world/item/trading/MerchantOffer.java
++++ b/net/minecraft/world/item/trading/MerchantOffer.java
+@@ -220,7 +220,7 @@ public class MerchantOffer {
+     }
+ 
+     public boolean isOutOfStock() {
+-        return this.uses >= this.maxUses;
++        return this.uses >= this.maxUses || org.purpurmc.purpur.perf.DrakesAsyncLocator.isPending(this.result); // Drakes - async structure locator
+     }
+ 
+     public void setToOutOfStock() {
 diff --git a/net/minecraft/world/level/chunk/ChunkGenerator.java b/net/minecraft/world/level/chunk/ChunkGenerator.java
 index 1624d73d63a848b1eced1964193f14f7ab9c1bc2..8f45524bf9965b09ebb4eb6229c6686e0027d763 100644
 --- a/net/minecraft/world/level/chunk/ChunkGenerator.java
@@ -80,17 +105,18 @@ index 1624d73d63a848b1eced1964193f14f7ab9c1bc2..8f45524bf9965b09ebb4eb6229c6686e
              manager.addReference(start);
              return true;
 diff --git a/net/minecraft/world/level/storage/loot/functions/ExplorationMapFunction.java b/net/minecraft/world/level/storage/loot/functions/ExplorationMapFunction.java
-index d53fdb29623802f3001706bd750da1ca88a694a9..057d215ac2a4c39258d5e426866dcaccf59660ca 100644
+index d53fdb29623802f3001706bd750da1ca88a694a9..06df6fd907a86b3e56f1978dd6c572af5cbc243f 100644
 --- a/net/minecraft/world/level/storage/loot/functions/ExplorationMapFunction.java
 +++ b/net/minecraft/world/level/storage/loot/functions/ExplorationMapFunction.java
-@@ -101,6 +101,13 @@ public class ExplorationMapFunction extends LootItemConditionalFunction {
+@@ -101,6 +101,14 @@ public class ExplorationMapFunction extends LootItemConditionalFunction {
                  ? !level.paperConfig().environment.treasureMaps.findAlreadyDiscoveredVillager
                  : !level.paperConfig().environment.treasureMaps.findAlreadyDiscoveredLootTable.or(!this.skipKnownStructures);
              // Paper end - Configurable cartographer treasure maps
-+            // Drakes start - async structure locator; a trade needs the result at once
-+            if (!runningForVillagerTrade && org.purpurmc.purpur.perf.DrakesAsyncLocator.enabled()) {
++            // Drakes start - async structure locator
++            if (org.purpurmc.purpur.perf.DrakesAsyncLocator.enabled()) {
 +                return org.purpurmc.purpur.perf.DrakesAsyncLocator.createPendingMap(
-+                    level, this.destination, BlockPos.containing(lootPos), this.searchRadius, shouldSkipKnownStructures, this.zoom, this.mapDecoration
++                    itemStack, context.getOptionalParameter(LootContextParams.THIS_ENTITY), level, this.destination, BlockPos.containing(lootPos),
++                    this.searchRadius, shouldSkipKnownStructures, this.zoom, this.mapDecoration
 +                );
 +            }
 +            // Drakes end - async structure locator
