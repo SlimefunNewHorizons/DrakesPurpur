@@ -6,6 +6,7 @@ import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import org.purpurmc.purpur.launcher.CompatibilityMatrix.SupportLevel;
 import org.purpurmc.purpur.launcher.CompatibilityMatrix.SupportPlan;
@@ -16,10 +17,10 @@ import org.purpurmc.purpur.launcher.ModCompatibilityAnalyzer.Severity;
 /**
  * Punto de entrada del lanzador multi-motor de DrakesPurpur.
  * <p>
- * Presenta en consola (en el primer arranque o con {@code --select-mode}) las 7 opciones de
- * cargador y las 7 derivaciones de version (+ 26.2 nativo), provisiona las carpetas/archivos del
- * servidor, analiza/mitiga incompatibilidades reales de mods en {@code mods/} y arranca el motor
- * correspondiente (DrakesPurpur 26.2 nativo o motor externo gestionado).
+ * Con {@code --select-mode} presenta en consola las 7 opciones de cargador y las versiones que
+ * existen para cada una. Despues prepara la carpeta del perfil, instala el motor si falta,
+ * analiza/mitiga incompatibilidades reales de sus mods y lo arranca. Sin {@code launcher.yml}
+ * arranca DrakesPurpur 26.2 nativo sin preguntar.
  */
 public final class DrakesLauncher {
 
@@ -58,39 +59,40 @@ public final class DrakesLauncher {
     }
 
     public static BootstrapOutcome bootstrapFromMain(boolean forceSelect, boolean skipMenuArg, String[] rawArgs) {
-        boolean isCi = "true".equalsIgnoreCase(System.getenv("CI"))
-            || "true".equalsIgnoreCase(System.getenv("GITHUB_ACTIONS"));
-        boolean skipMenu = (!forceSelect && isCi)
-            || skipMenuArg
-            || System.getProperty("drakes.hybrid.selftest") != null
-            || Boolean.getBoolean("drakes.launcher.skip");
-        boolean interactive = System.console() != null || !isCi;
+        boolean showMenu = forceSelect && !skipMenuArg
+            && System.getProperty("drakes.hybrid.selftest") == null
+            && !Boolean.getBoolean("drakes.launcher.skip");
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
-        BootstrapOutcome outcome = bootstrap(Path.of("."), forceSelect, skipMenu, interactive, in, System.out, rawArgs);
+        BootstrapOutcome outcome = bootstrap(Path.of("."), showMenu, in, System.out, rawArgs);
         lastOutcome = outcome;
         return outcome;
     }
 
-    public static BootstrapOutcome bootstrap(Path baseDir, boolean forceSelectMode, boolean skipMenu,
-                                             boolean isInteractive, BufferedReader in, PrintStream out,
+    public static BootstrapOutcome bootstrap(Path baseDir, boolean showMenu, BufferedReader in, PrintStream out,
                                              String[] rawArgs) {
         Path cfgPath = baseDir.resolve(LauncherConfig.DEFAULT_PATH);
-        LauncherConfig cfg = LauncherConfig.load(cfgPath);
+        LauncherConfig cfg = null;
+        try {
+            cfg = LauncherConfig.load(cfgPath);
+        } catch (IOException e) {
+            out.println("[DrakesLauncher] ERROR en " + cfgPath + ": " + e.getMessage());
+            if (!showMenu) {
+                out.println("[DrakesLauncher] Corrige el archivo o ejecuta con --select-mode.");
+                return new BootstrapOutcome(false, 2, false, null, null, null);
+            }
+        }
 
-        if (forceSelectMode || (cfg == null && !skipMenu && isInteractive)) {
-            if (!isInteractive && in == null) {
-                cfg = LauncherConfig.defaultNative();
-            } else {
-                cfg = runInteractiveMenu(in, out, cfg);
-                try {
-                    cfg.save(cfgPath);
-                    out.println("[DrakesLauncher] Configuracion guardada en " + cfgPath);
-                } catch (IOException e) {
-                    out.println("[DrakesLauncher] Aviso: no se pudo guardar " + cfgPath + ": " + e.getMessage());
-                }
+        if (showMenu) {
+            cfg = runInteractiveMenu(in, out, cfg);
+            try {
+                cfg.save(cfgPath);
+                out.println("[DrakesLauncher] Configuracion guardada en " + cfgPath);
+            } catch (IOException e) {
+                out.println("[DrakesLauncher] Aviso: no se pudo guardar " + cfgPath + ": " + e.getMessage());
             }
         } else if (cfg == null) {
             cfg = LauncherConfig.defaultNative();
+            out.println("[DrakesLauncher] Sin launcher.yml: perfil nativo 26.2. Usa --select-mode para elegir otro motor.");
         }
 
         SupportPlan plan = CompatibilityMatrix.evaluate(cfg.mode(), cfg.primaryLoader(), cfg.secondaryLoader(), cfg.version());
@@ -113,14 +115,55 @@ public final class DrakesLauncher {
             if (!prov.createdPaths().isEmpty()) {
                 out.println("[DrakesLauncher] Archivos/carpetas preparados: " + String.join(", ", prov.createdPaths()));
             }
+            if (prov.newProfile()) {
+                out.println("[DrakesLauncher] PERFIL NUEVO en " + cfg.serverDir(baseDir, plan) + ": empieza con mundo y mods propios.");
+                out.println("[DrakesLauncher] El mundo, mods/ y plugins/ de la raiz no se tocan; copia ahi lo que quieras usar en este motor.");
+            }
         } catch (IOException e) {
             out.println("[DrakesLauncher] ERROR creando archivos del servidor: " + e.getMessage());
             return new BootstrapOutcome(false, 2, false, cfg, plan, null);
         }
 
+        Path serverDir = cfg.serverDir(baseDir, plan);
+        ExternalServerRunner.JavaResolution javaRes = null;
+        EngineDownloader.DownloadResult engine = null;
+        if (plan.level() != SupportLevel.NATIVE_PURPUR) {
+            try {
+                javaRes = ExternalServerRunner.resolveJavaExecutable(cfg.javaExecutable(), plan.requiredJavaMajor());
+            } catch (IOException e) {
+                out.println("[DrakesLauncher] ERROR: " + e.getMessage());
+                return new BootstrapOutcome(false, 2, false, cfg, plan, null);
+            }
+            if (!javaRes.exactMatch()) {
+                boolean tooOld = javaRes.detectedMajor() < plan.requiredJavaMajor();
+                out.println("[DrakesLauncher] " + (tooOld ? "ERROR" : "AVISO") + ": Se requiere Java " + plan.requiredJavaMajor()
+                    + " pero se detecto Java " + javaRes.detectedMajor() + " (" + javaRes.executable() + ").");
+                out.println("[DrakesLauncher] Puedes indicar la ruta en drakes-data/launcher.yml -> java-executable.");
+                if (tooOld) {
+                    return new BootstrapOutcome(false, 2, false, cfg, plan, null);
+                }
+            }
+
+            engine = EngineDownloader.ensureEngine(baseDir, cfg, plan, serverDir, javaRes.executable());
+            if (!engine.ok()) {
+                out.println("[DrakesLauncher] ERROR preparando motor externo: " + engine.message());
+                return new BootstrapOutcome(false, 2, false, cfg, plan, null);
+            }
+            out.println("[DrakesLauncher] " + engine.message());
+            if (!engine.loaderVersion().isBlank() && !engine.loaderVersion().equals(cfg.loaderVersion())) {
+                cfg = cfg.withLoaderVersion(engine.loaderVersion());
+                try {
+                    LauncherConfig.pinLoaderVersion(cfgPath, cfg.loaderVersion());
+                    out.println("[DrakesLauncher] Version del cargador fijada: " + cfg.loaderVersion());
+                } catch (IOException e) {
+                    out.println("[DrakesLauncher] Aviso: no se pudo fijar loader-version en " + cfgPath + ": " + e.getMessage());
+                }
+            }
+        }
+
         AnalysisReport report = null;
         if (plan.usesModsDir()) {
-            report = ModCompatibilityAnalyzer.analyzeAndMitigate(baseDir, cfg, plan);
+            report = ModCompatibilityAnalyzer.analyzeAndMitigate(serverDir, cfg, plan);
             printAnalysisSummary(out, report);
             if (report.hasCritical() && cfg.abortOnCriticalIncompatibility()) {
                 out.println("[DrakesLauncher] Arranque detenido por incompatibilidades criticas en mods/.");
@@ -139,24 +182,9 @@ public final class DrakesLauncher {
             return new BootstrapOutcome(true, 0, disablePlugins, cfg, plan, report);
         }
 
-        Path engineDir = baseDir.resolve("drakes-data").resolve("engines")
-            .resolve(plan.engine().key() + "-" + cfg.version().mcVersion());
-        var javaRes = ExternalServerRunner.resolveJavaExecutable(cfg.javaExecutable(), plan.requiredJavaMajor());
-        if (!javaRes.exactMatch()) {
-            out.println("[DrakesLauncher] AVISO: Se requiere Java " + plan.requiredJavaMajor()
-                + " pero se detecto Java " + javaRes.detectedMajor() + " (" + javaRes.executable() + ").");
-            out.println("[DrakesLauncher] Puedes indicar la ruta en drakes-data/launcher.yml -> java-executable.");
-        }
-
-        var dl = EngineDownloader.ensureEngine(baseDir, cfg, plan, engineDir, javaRes.executable());
-        if (!dl.ok()) {
-            out.println("[DrakesLauncher] ERROR preparando motor externo: " + dl.message());
-            return new BootstrapOutcome(false, 2, false, cfg, plan, report);
-        }
-        out.println("[DrakesLauncher] " + dl.message());
         out.println("[DrakesLauncher] Lanzando motor externo con " + javaRes.executable() + "...");
         try {
-            int code = ExternalServerRunner.launch(baseDir, dl.launchTarget(), cfg, javaRes, rawArgs);
+            int code = ExternalServerRunner.launch(serverDir, engine.launchTarget(), cfg, javaRes, rawArgs);
             return new BootstrapOutcome(false, code, false, cfg, plan, report);
         } catch (Exception e) {
             out.println("[DrakesLauncher] ERROR ejecutando motor externo: " + e.getMessage());
@@ -211,12 +239,19 @@ public final class DrakesLauncher {
             }
 
             out.println();
-            out.println("Elige la version de Minecraft (1-8):");
-            for (GameVersion v : GameVersion.values()) {
-                String tag = v.isNativeDrakesPurpur() ? " (DrakesPurpur nativo integrado)" : " (Java " + v.requiredJavaMajor() + ")";
-                out.printf("  %d. %s%s%n", v.menuNumber(), v.mcVersion(), tag);
+            ModLoader first = primary;
+            ModLoader second = secondary;
+            List<GameVersion> available = Arrays.stream(GameVersion.values())
+                .filter(v -> CompatibilityMatrix.evaluate(mode, first, second, v).isSupported()).toList();
+            GameVersion version = GameVersion.V26_2_NATIVE;
+            if (!available.isEmpty()) {
+                out.println("Elige la version de Minecraft:");
+                for (GameVersion v : available) {
+                    String tag = v.isNativeDrakesPurpur() ? " (DrakesPurpur nativo integrado)" : " (Java " + v.requiredJavaMajor() + ")";
+                    out.printf("  %d. %s%s%n", v.menuNumber(), v.mcVersion(), tag);
+                }
+                version = promptVersion(in, out);
             }
-            GameVersion version = promptVersion(in, out);
 
             SupportPlan plan = CompatibilityMatrix.evaluate(mode, primary, secondary, version);
             if (!plan.isSupported()) {
@@ -233,12 +268,19 @@ public final class DrakesLauncher {
                 out.println("[Nota] " + plan.warningOrReason());
             }
 
+            // El JAR, el Java y la version del cargador solo valen para el perfil en el que se configuraron
+            boolean sameProfile = mode == base.mode() && primary == base.primaryLoader()
+                && secondary == base.secondaryLoader() && version == base.version();
+            if (!sameProfile && !(base.customServerJar() + base.javaExecutable() + base.loaderVersion()).isBlank()) {
+                out.println("[Nota] Perfil distinto: se descartan custom-server-jar, java-executable y loader-version anteriores.");
+            }
             return new LauncherConfig(
                 mode, primary, secondary, version,
-                base.javaExecutable(), base.jvmMemory(),
+                sameProfile ? base.loaderVersion() : "",
+                sameProfile ? base.javaExecutable() : "", base.jvmMemory(),
                 base.autoDownload(), base.autoMitigate(),
                 base.autoQuarantineIncompatible(), base.abortOnCriticalIncompatibility(),
-                base.customServerJar()
+                sameProfile ? base.customServerJar() : ""
             );
         }
     }

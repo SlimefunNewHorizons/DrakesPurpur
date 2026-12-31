@@ -220,11 +220,7 @@ public final class DrakesAdminCommand extends Command {
             var out = org.purpurmc.purpur.launcher.DrakesLauncher.lastOutcome();
             sender.sendMessage(ChatColor.GOLD + "=== DrakesPurpur Launcher ===");
             if (out == null) {
-                var cfg = org.purpurmc.purpur.launcher.LauncherConfig.load(org.purpurmc.purpur.launcher.LauncherConfig.DEFAULT_PATH);
-                if (cfg == null) cfg = org.purpurmc.purpur.launcher.LauncherConfig.defaultNative();
-                sender.sendMessage(ChatColor.WHITE + "Modo: " + ChatColor.YELLOW + cfg.mode().title());
-                sender.sendMessage(ChatColor.WHITE + "Cargador: " + ChatColor.AQUA + cfg.primaryLoader().displayName());
-                sender.sendMessage(ChatColor.WHITE + "Version MC: " + ChatColor.GREEN + cfg.version().mcVersion());
+                sender.sendMessage(ChatColor.GRAY + "Este arranque no paso por el lanzador.");
             } else {
                 var cfg = out.config();
                 sender.sendMessage(ChatColor.WHITE + "Modo: " + ChatColor.YELLOW + cfg.mode().title());
@@ -240,7 +236,7 @@ public final class DrakesAdminCommand extends Command {
                     sender.sendMessage(ChatColor.GRAY + "Reporte: " + out.report().reportPath());
                 }
             }
-            sender.sendMessage(ChatColor.GRAY + "Para cambiar de cargador o version reinicia con --select-mode o borra drakes-data/launcher.yml.");
+            sender.sendMessage(ChatColor.GRAY + "Para cambiar de cargador o version reinicia con --select-mode.");
             return true;
         }
 

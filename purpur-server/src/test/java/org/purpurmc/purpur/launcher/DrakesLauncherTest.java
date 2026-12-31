@@ -2,7 +2,10 @@ package org.purpurmc.purpur.launcher;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.BufferedReader;
@@ -14,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import org.junit.jupiter.api.Test;
@@ -103,7 +107,7 @@ class DrakesLauncherTest {
         assertEquals(GameVersion.V1_20_1, cfg6.version());
 
         // Opcion 7 con combo invalido (Forge+NeoForge en 1.20.1) -> reintentar (s) -> Forge+Fabric en 1.20.1
-        var cfg7 = DrakesLauncher.runInteractiveMenu(new BufferedReader(new StringReader("7\n1\n2\n2\ns\n7\n1\n3\n2\n")), out, null);
+        var cfg7 = DrakesLauncher.runInteractiveMenu(new BufferedReader(new StringReader("7\n1\n2\ns\n7\n1\n3\n2\n")), out, null);
         assertEquals(ServerMode.DUAL_MOD_LOADERS, cfg7.mode());
         assertEquals(ModLoader.FORGE, cfg7.primaryLoader());
         assertEquals(ModLoader.FABRIC, cfg7.secondaryLoader());
@@ -113,7 +117,7 @@ class DrakesLauncherTest {
     @Test
     void configPersistenceAndWorkspaceProvisioningCreateExpectedFiles(@TempDir Path dir) throws IOException {
         LauncherConfig cfg = new LauncherConfig(
-            ServerMode.RUST_MODS, ModLoader.RUST, ModLoader.NONE, GameVersion.V26_2_NATIVE,
+            ServerMode.RUST_MODS, ModLoader.RUST, ModLoader.NONE, GameVersion.V26_2_NATIVE, "",
             "", "4G", true, true, false, true, "");
         Path cfgPath = dir.resolve("drakes-data").resolve("launcher.yml");
         cfg.save(cfgPath);
@@ -135,7 +139,7 @@ class DrakesLauncherTest {
     @Test
     void analyzerMitigatesDualLoaderAndReportsExactIncompatibilities(@TempDir Path dir) throws Exception {
         LauncherConfig cfg = new LauncherConfig(
-            ServerMode.DUAL_MOD_LOADERS, ModLoader.FORGE, ModLoader.FABRIC, GameVersion.V1_20_1,
+            ServerMode.DUAL_MOD_LOADERS, ModLoader.FORGE, ModLoader.FABRIC, GameVersion.V1_20_1, "",
             "", "4G", true, true, false, true, "");
         var plan = CompatibilityMatrix.evaluate(cfg.mode(), cfg.primaryLoader(), cfg.secondaryLoader(), cfg.version());
         WorkspaceProvisioner.provision(dir, cfg, plan);
@@ -204,36 +208,9 @@ class DrakesLauncherTest {
         assertEquals("https://github.com/IzzelAliz/Arclight/releases/download/v1/arclight-forge-1.20.1-1.0.6.jar",
             EngineDownloader.pickArclightAssetUrl(
                 "[{\"assets\":[{\"name\":\"arclight-forge-1.20.10-1.0.9.jar\",\"browser_download_url\":\"https://github.com/IzzelAliz/Arclight/releases/download/v2/arclight-forge-1.20.10-1.0.9.jar\"},{\"name\":\"arclight-forge-1.20.1-1.0.6.jar\",\"browser_download_url\":\"https://github.com/IzzelAliz/Arclight/releases/download/v1/arclight-forge-1.20.1-1.0.6.jar\"}]}]",
-                "1.20.1", ModLoader.FORGE));
-        assertEquals("https://api.papermc.io/v2/projects/paper/versions/1.12.2/builds/1620/downloads/paper-1.12.2-1620.jar",
-            EngineDownloader.pickPaperLatestJarUrl("{\"builds\":[1618,1620]}", "1.12.2"));
-    }
-
-    @Test
-    void externalServerRunnerRewritesRelativeLibrariesInNeoForgeArgsFile(@TempDir Path dir) throws IOException {
-        Path engineDir = dir.resolve("drakes-data/engines/neoforge-1.21.1");
-        Path argsFile = engineDir.resolve("libraries/net/neoforged/neoforge/21.1.268/unix_args.txt");
-        Files.createDirectories(argsFile.getParent());
-        Files.writeString(argsFile,
-            "-p libraries/cpw/mods/bootstraplauncher/2.0.2/bootstraplauncher-2.0.2.jar:libraries/cpw/mods/securejarhandler/3.0.8/securejarhandler-3.0.8.jar\n"
-                + "--add-modules ALL-MODULE-PATH\n"
-                + "-DlibraryDirectory=libraries\n"
-                + "-DlegacyClassPath=libraries/net/neoforged/fancymodloader/earlydisplay/4.0.45/earlydisplay-4.0.45.jar:libraries/net/neoforged/fancymodloader/loader/4.0.45/loader-4.0.45.jar:libraries/cpw/mods/modlauncher/11.0.5/modlauncher-11.0.5.jar\n"
-                + "cpw.mods.bootstraplauncher.BootstrapLauncher\n",
-            StandardCharsets.UTF_8);
-
-        assertFalse(EngineDownloader.areArgsLibrariesPresent(engineDir, argsFile));
-
-        Path resolved = ExternalServerRunner.resolveRelativeLibrariesArgsFile(dir, argsFile);
-        String out = Files.readString(resolved, StandardCharsets.UTF_8);
-        String expectedLib = "drakes-data/engines/neoforge-1.21.1/libraries";
-        assertTrue(out.contains("-DlibraryDirectory=" + expectedLib), out);
-        assertTrue(out.contains(expectedLib + "/cpw/mods/bootstraplauncher/2.0.2/bootstraplauncher-2.0.2.jar:" + expectedLib + "/cpw/mods/securejarhandler/3.0.8/securejarhandler-3.0.8.jar"), out);
-        assertTrue(out.contains("-DlegacyClassPath=" + expectedLib + "/net/neoforged/fancymodloader/earlydisplay/4.0.45/earlydisplay-4.0.45.jar:"
-            + expectedLib + "/net/neoforged/fancymodloader/loader/4.0.45/loader-4.0.45.jar:"
-            + expectedLib + "/cpw/mods/modlauncher/11.0.5/modlauncher-11.0.5.jar"), out);
-        assertFalse(out.contains(":libraries/"), out);
-        assertFalse(out.contains("=libraries/"), out);
+                "1.20.1", ModLoader.FORGE, ""));
+        assertEquals("https://fill-data.papermc.io/v1/objects/3a20/paper-1.12.2-1620.jar",
+            EngineDownloader.pickPaperLatestJarUrl("{\"id\":1620,\"downloads\":{\"server:default\":{\"name\":\"paper-1.12.2-1620.jar\",\"url\":\"https://fill-data.papermc.io/v1/objects/3a20/paper-1.12.2-1620.jar\"}}}"));
     }
 
     @Test
@@ -244,10 +221,312 @@ class DrakesLauncherTest {
         assertTrue(ModCompatibilityAnalyzer.matchesMcVersion("[1.21.1, 1.21.1)", "1.21.1"));
         assertFalse(ModCompatibilityAnalyzer.matchesMcVersion("[1.20.1]", "1.21.1"));
 
-        assertFalse(ModCompatibilityAnalyzer.isVersionInConflictRange("1.13.7", "(,1.13.3]"));
-        assertTrue(ModCompatibilityAnalyzer.isVersionInConflictRange("1.13.2", "(,1.13.3]"));
-        assertFalse(ModCompatibilityAnalyzer.isVersionInConflictRange("1.21.1-3.15.6", "(,1.21-3.4.4]"));
-        assertTrue(ModCompatibilityAnalyzer.isVersionInConflictRange("1.21-3.4.0", "(,1.21-3.4.4]"));
-        assertFalse(ModCompatibilityAnalyzer.isVersionInConflictRange("4.8.4", "(,4.5]"));
+        assertFalse(ModCompatibilityAnalyzer.isVersionInRange("1.13.7", "(,1.13.3]"));
+        assertTrue(ModCompatibilityAnalyzer.isVersionInRange("1.13.2", "(,1.13.3]"));
+        assertFalse(ModCompatibilityAnalyzer.isVersionInRange("1.21.1-3.15.6", "(,1.21-3.4.4]"));
+        assertTrue(ModCompatibilityAnalyzer.isVersionInRange("1.21-3.4.0", "(,1.21-3.4.4]"));
+        assertFalse(ModCompatibilityAnalyzer.isVersionInRange("4.8.4", "(,4.5]"));
+    }
+
+    /** Servidor falso: deja constancia de en que carpeta y con que argumentos arranco. */
+    public static final class EchoServer {
+        public static void main(String[] args) throws IOException {
+            Files.writeString(Path.of("launched.txt"), String.join(" ", args));
+        }
+    }
+
+    private static final String ECHO_CLASS = EchoServer.class.getName();
+
+    private static void writeEchoJar(Path path) throws IOException {
+        String entry = ECHO_CLASS.replace('.', '/') + ".class";
+        Files.createDirectories(path.getParent());
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(path));
+             var in = DrakesLauncherTest.class.getClassLoader().getResourceAsStream(entry)) {
+            zos.putNextEntry(new ZipEntry("META-INF/MANIFEST.MF"));
+            zos.write(("Manifest-Version: 1.0\nMain-Class: " + ECHO_CLASS + "\n\n").getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+            zos.putNextEntry(new ZipEntry(entry));
+            zos.write(in.readAllBytes());
+            zos.closeEntry();
+        }
+    }
+
+    private static String currentJava() {
+        boolean win = System.getProperty("os.name").toLowerCase().contains("win");
+        return Path.of(System.getProperty("java.home"), "bin", win ? "java.exe" : "java").toString();
+    }
+
+    private static LauncherConfig config(ServerMode mode, ModLoader primary, GameVersion version, String loaderVersion) {
+        return new LauncherConfig(mode, primary, ModLoader.NONE, version, loaderVersion,
+            currentJava(), "256M", false, true, false, true, "");
+    }
+
+    private static CompatibilityMatrix.SupportPlan planOf(LauncherConfig cfg) {
+        return CompatibilityMatrix.evaluate(cfg.mode(), cfg.primaryLoader(), cfg.secondaryLoader(), cfg.version());
+    }
+
+    private static final PrintStream SILENT = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
+
+    private static Path writeConfig(Path base, String... lines) throws IOException {
+        Path yml = base.resolve(LauncherConfig.DEFAULT_PATH);
+        Files.createDirectories(yml.getParent());
+        return Files.writeString(yml, String.join("\n", lines) + "\n");
+    }
+
+    @Test
+    void externalEngineRunsInItsOwnFolderAndLeavesTheRootWorldAlone(@TempDir Path tmp) throws IOException {
+        Path base = tmp.resolve("Organización de prueba"); // tildes y espacios, como en Windows real
+        writeEchoJar(base.resolve("echo.jar"));
+        Files.createDirectories(base.resolve("world"));
+        Files.writeString(base.resolve("world/level.dat"), "mundo 26.2");
+        Files.writeString(base.resolve("server.properties"), "motd=raiz\n");
+        Files.writeString(base.resolve("banned-players.json"), "[1]");
+        writeConfig(base, "mode: FORGE", "version: '1.21.1'", "java-executable: '" + currentJava() + "'",
+            "jvm-memory: 256M", "auto-download: false", "custom-server-jar: echo.jar");
+
+        var outcome = DrakesLauncher.bootstrap(base, false, null, SILENT, new String[0]);
+
+        Path profile = base.resolve("drakes-data/engines/forge-1.21.1");
+        assertEquals(0, outcome.exitCode());
+        assertEquals("--nogui", Files.readString(profile.resolve("launched.txt")));
+        assertFalse(Files.exists(base.resolve("launched.txt")));
+        assertEquals("mundo 26.2", Files.readString(base.resolve("world/level.dat")));
+        assertFalse(Files.exists(profile.resolve("world")));
+        assertTrue(Files.isDirectory(profile.resolve("mods")));
+        assertFalse(Files.exists(base.resolve("mods")));
+        assertEquals("motd=raiz\n", Files.readString(profile.resolve("server.properties")));
+        assertEquals("[1]", Files.readString(profile.resolve("banned-players.json")));
+    }
+
+    @Test
+    void installedArgsFileRunsWithItsOriginalRelativeLibraries(@TempDir Path tmp) throws IOException {
+        Path base = tmp.resolve("Organización de prueba");
+        Path profile = base.resolve("drakes-data/engines/neoforge-1.21.1");
+        writeEchoJar(profile.resolve("libraries/echo.jar"));
+        for (String name : new String[] {"win_args.txt", "unix_args.txt"}) {
+            Path args = profile.resolve("libraries/net/neoforged/neoforge/21.1.5/" + name);
+            Files.createDirectories(args.getParent());
+            Files.writeString(args, "-cp libraries/echo.jar\n" + ECHO_CLASS + "\n");
+        }
+        writeConfig(base, "mode: NEOFORGE", "version: '1.21.1'", "loader-version: 21.1.5",
+            "java-executable: '" + currentJava() + "'", "jvm-memory: 256M", "auto-download: false");
+
+        var outcome = DrakesLauncher.bootstrap(base, false, null, SILENT, new String[0]);
+
+        assertEquals(0, outcome.exitCode());
+        assertTrue(Files.exists(profile.resolve("launched.txt")));
+    }
+
+    @Test
+    void eachLoaderHasItsOwnFolderAndNativeStaysInTheRoot() {
+        Path base = Path.of("base");
+        var forge = config(ServerMode.MODS_AND_PLUGINS, ModLoader.FORGE, GameVersion.V1_21_1, "");
+        var fabric = config(ServerMode.MODS_AND_PLUGINS, ModLoader.FABRIC, GameVersion.V1_21_1, "");
+        assertNotEquals(forge.serverDir(base, planOf(forge)), fabric.serverDir(base, planOf(fabric)));
+        var rust = config(ServerMode.RUST_MODS, ModLoader.RUST, GameVersion.V26_2_NATIVE, "");
+        assertEquals(base, rust.serverDir(base, planOf(rust)));
+    }
+
+    @Test
+    void installedEngineIsFoundByItsLoaderVersion(@TempDir Path dir) throws IOException {
+        String argsName = System.getProperty("os.name").toLowerCase().contains("win") ? "win_args.txt" : "unix_args.txt";
+        Path forge = dir.resolve("forge");
+        for (String v : new String[] {"1.20.1-47.4.3", "1.20.1-47.4.32"}) {
+            Path args = forge.resolve("libraries/net/minecraftforge/forge/" + v + "/" + argsName);
+            Files.createDirectories(args.getParent());
+            Files.writeString(args, "Main\n");
+        }
+        assertTrue(EngineDownloader.findInstalledLaunchTarget(forge, "47.4.3").toString().contains("1.20.1-47.4.3" + java.io.File.separator));
+        assertTrue(EngineDownloader.findInstalledLaunchTarget(forge, "47.4.32").toString().contains("1.20.1-47.4.32"));
+        assertNull(EngineDownloader.findInstalledLaunchTarget(forge, "47.4.0"));
+
+        Path legacy = Files.createDirectories(dir.resolve("legacy"));
+        Files.writeString(legacy.resolve("minecraft_server.1.12.2.jar"), "vanilla");
+        assertNull(EngineDownloader.findInstalledLaunchTarget(legacy, ""));
+        Files.writeString(legacy.resolve("forge-1.12.2-14.23.5.2859.jar"), "forge");
+        assertEquals("forge-1.12.2-14.23.5.2859.jar",
+            EngineDownloader.findInstalledLaunchTarget(legacy, "14.23.5.2859").getFileName().toString());
+    }
+
+    @Test
+    void installWithMissingLibrariesIsIncomplete(@TempDir Path dir) throws IOException {
+        Path args = Files.writeString(dir.resolve("args.txt"), "-cp libraries/a/b.jar:libraries/c.jar\n-DlibraryDirectory=libraries\nMain\n");
+        assertFalse(EngineDownloader.areArgsLibrariesPresent(dir, args));
+        Files.createDirectories(dir.resolve("libraries/a"));
+        Files.writeString(dir.resolve("libraries/a/b.jar"), "");
+        assertFalse(EngineDownloader.areArgsLibrariesPresent(dir, args));
+        Files.writeString(dir.resolve("libraries/c.jar"), "");
+        assertTrue(EngineDownloader.areArgsLibrariesPresent(dir, args));
+    }
+
+    @Test
+    void invalidLauncherConfigStopsTheBoot(@TempDir Path dir) throws IOException {
+        for (String bad : new String[] {
+            "mode: FORGE\nversion: 1.20.4", "mode: FORGE", "mode: FORJE\nversion: '1.20.1'", "version: '1.20.1'",
+            "mode: MODS_AND_PLUGINS\nversion: '1.20.1'\nprimary-loader: forg", "mode: FORGE\nversion: '1.20.1'\nauto-download: si"}) {
+            Path yml = writeConfig(dir, bad);
+            assertThrows(IOException.class, () -> LauncherConfig.load(yml), bad);
+            var outcome = DrakesLauncher.bootstrap(dir, false, null, SILENT, new String[0]);
+            assertFalse(outcome.continueNativePurpur(), bad);
+            assertEquals(2, outcome.exitCode(), bad);
+        }
+    }
+
+    @Test
+    void launcherConfigAcceptsCommentsAndKeepsApostrophes(@TempDir Path dir) throws IOException {
+        var cfg = LauncherConfig.load(writeConfig(dir, "mode: FORGE # motor", "version: '1.20.1' # mi server", "loader-version: \"47.4.32\"  # fijada"));
+        assertEquals(GameVersion.V1_20_1, cfg.version());
+        assertEquals("47.4.32", cfg.loaderVersion());
+
+        Path saved = dir.resolve("saved.yml");
+        new LauncherConfig(ServerMode.FORGE, ModLoader.FORGE, ModLoader.NONE, GameVersion.V1_20_1, "47.4.32",
+            "C:\\Users\\O'Brien\\java.exe", "4G", true, true, false, true, "").save(saved);
+        assertEquals("C:\\Users\\O'Brien\\java.exe", LauncherConfig.load(saved).javaExecutable());
+        assertEquals("47.4.32", LauncherConfig.load(saved).loaderVersion());
+    }
+
+    @Test
+    void pinningTheLoaderVersionKeepsTheRestOfTheFile(@TempDir Path dir) throws IOException {
+        Path yml = writeConfig(dir, "# nota mia", "mode: FORGE", "version: '1.20.1'");
+        LauncherConfig.pinLoaderVersion(yml, "47.4.3");
+        LauncherConfig.pinLoaderVersion(yml, "47.4.32");
+        assertEquals("# nota mia\nmode: FORGE\nversion: '1.20.1'\nloader-version: '47.4.32'\n", Files.readString(yml).replace("\r\n", "\n"));
+    }
+
+    @Test
+    void menuDropsJarJavaAndLoaderVersionOnlyWhenTheProfileChanges() {
+        var old = new LauncherConfig(ServerMode.FABRIC, ModLoader.FABRIC, ModLoader.NONE, GameVersion.V1_12_2, "0.16.9",
+            "C:/jdk8/java.exe", "6G", true, true, false, true, "legacy-fabric.jar");
+
+        var other = DrakesLauncher.runInteractiveMenu(new BufferedReader(new StringReader("3\n1\n")), SILENT, old);
+        assertEquals("", other.customServerJar());
+        assertEquals("", other.javaExecutable());
+        assertEquals("", other.loaderVersion());
+        assertEquals("6G", other.jvmMemory());
+
+        var same = DrakesLauncher.runInteractiveMenu(new BufferedReader(new StringReader("4\n3\n")), SILENT, old);
+        assertEquals(old, same);
+    }
+
+    @Test
+    void menuOnlyListsVersionsThatExistForTheChosenMode() {
+        var bytes = new ByteArrayOutputStream();
+        DrakesLauncher.runInteractiveMenu(new BufferedReader(new StringReader("3\n1\n")),
+            new PrintStream(bytes, true, StandardCharsets.UTF_8), null);
+        String shown = bytes.toString(StandardCharsets.UTF_8);
+        assertTrue(shown.contains("1. 1.21.1"), shown);
+        assertFalse(shown.contains("3. 1.12.2"), shown);
+    }
+
+    @Test
+    void withoutLauncherFileItBootsNativeAndNeverAsks(@TempDir Path dir) throws IOException {
+        Files.createDirectories(dir.resolve("drakes-data"));
+        Files.writeString(dir.resolve("drakes-data/mods.yml"), "enabled: false\n");
+        var in = new BufferedReader(new StringReader("3\n1\n"));
+
+        var outcome = DrakesLauncher.bootstrap(dir, false, in, SILENT, new String[0]);
+
+        assertTrue(outcome.continueNativePurpur());
+        assertEquals("3", in.readLine(), "el lanzador no debe leer la consola");
+        assertFalse(Files.exists(dir.resolve(LauncherConfig.DEFAULT_PATH)));
+        assertEquals("enabled: false\n", Files.readString(dir.resolve("drakes-data/mods.yml")));
+    }
+
+    @Test
+    void configuredJavaIsCheckedByRunningIt() throws IOException {
+        int real = Runtime.version().feature();
+        var wrong = ExternalServerRunner.resolveJavaExecutable(currentJava(), 8);
+        assertEquals(real, wrong.detectedMajor());
+        assertFalse(wrong.exactMatch());
+        assertTrue(ExternalServerRunner.resolveJavaExecutable(currentJava(), real).exactMatch());
+        assertThrows(IOException.class, () -> ExternalServerRunner.resolveJavaExecutable("no/existe/java", real));
+
+        assertEquals(8, ExternalServerRunner.parseJavaMajor("java version \"1.8.0_402\""));
+        assertEquals(21, ExternalServerRunner.parseJavaMajor("Picked up JAVA_TOOL_OPTIONS: -Xmx1G\nopenjdk version \"21.0.12\" 2026-07-21 LTS"));
+        assertEquals(25, ExternalServerRunner.parseJavaMajor("openjdk version \"25\" 2025-09-16"));
+        assertEquals(-1, ExternalServerRunner.parseJavaMajor("no soy java"));
+    }
+
+    @Test
+    void downloadSourcesResolveTheRightBuildForEachMinecraftVersion() {
+        assertEquals("47.1.106", EngineDownloader.pickNeoForgeVersion(
+            "<version>1.20.1-47.1.105</version><version>1.20.1-47.1.106</version>", "1.20.1"));
+        assertEquals("26.4.0.34-beta", EngineDownloader.pickNeoForgeVersion(
+            "<version>26.4.0.34-beta</version><version>26.4.1.7-beta</version>", "26.4"));
+        assertEquals("26.1.2.130", EngineDownloader.pickNeoForgeVersion(
+            "<version>26.1.2.130</version><version>26.1.1.99</version>", "26.1.2"));
+
+        String releases = "[{\"assets\":[" + String.join(",",
+            asset("arclight-neoforge-1.21.1-1.0.1-8ec9529.jar"), asset("arclight-forge-1.21.1-1.0.1-8ec9529.jar"),
+            asset("arclight-forge-1.21.1-1.0.0.jar")) + "]}]";
+        String forge = EngineDownloader.pickArclightAssetUrl(releases, "1.21.1", ModLoader.FORGE, "");
+        assertEquals("https://x/arclight-forge-1.21.1-1.0.1-8ec9529.jar", forge);
+        assertEquals("1.0.1-8ec9529", EngineDownloader.arclightVersion(forge, "1.21.1", ModLoader.FORGE));
+        assertEquals("https://x/arclight-forge-1.21.1-1.0.0.jar",
+            EngineDownloader.pickArclightAssetUrl(releases, "1.21.1", ModLoader.FORGE, "1.0.0"));
+
+        assertEquals(SupportLevel.MANUAL_JAR_ONLY, CompatibilityMatrix.evaluate(
+            ServerMode.MODS_AND_PLUGINS, ModLoader.FABRIC, ModLoader.NONE, GameVersion.V1_20_1).level());
+    }
+
+    private static String asset(String name) {
+        return "{\"name\":\"" + name + "\",\"browser_download_url\":\"https://x/" + name + "\"}";
+    }
+
+    private static Set<String> criticalsFor(Path dir, LauncherConfig cfg, Map<String, String> modJar) throws IOException {
+        Path base = Files.createTempDirectory(dir, "srv");
+        writeJar(base.resolve("mods/mod.jar"), modJar);
+        var report = ModCompatibilityAnalyzer.analyzeAndMitigate(base, cfg, planOf(cfg));
+        return report.findings().stream().filter(f -> f.severity() == Severity.CRITICAL)
+            .map(ModCompatibilityAnalyzer.Finding::category).collect(java.util.stream.Collectors.toSet());
+    }
+
+    private static String toml(String loaderDep, String loaderRange, String mcRange) {
+        return "[[mods]]\nmodId=\"m\"\nversion=\"1.0\"\n"
+            + "[[dependencies.m]]\nmodId=\"" + loaderDep + "\"\nmandatory=true\ntype=\"required\"\nversionRange=\"" + loaderRange + "\"\n"
+            + "[[dependencies.m]]\nmodId=\"minecraft\"\nmandatory=true\ntype=\"required\"\nversionRange=\"" + mcRange + "\"\n";
+    }
+
+    @Test
+    void analyzerReadsTheMetadataOfTheActiveLoader(@TempDir Path dir) throws IOException {
+        var universal = Map.of(
+            "META-INF/neoforge.mods.toml", toml("neoforge", "[21.1,)", "[1.21.1]"),
+            "fabric.mod.json", "{\"schemaVersion\":1,\"id\":\"m\",\"version\":\"1.0\",\"depends\":{\"minecraft\":\"1.21.1\"}}");
+        assertEquals(Set.of(), criticalsFor(dir, config(ServerMode.FABRIC, ModLoader.FABRIC, GameVersion.V1_21_1, ""), universal));
+        assertEquals(Set.of(), criticalsFor(dir, config(ServerMode.NEOFORGE, ModLoader.NEOFORGE, GameVersion.V1_21_1, ""), universal));
+        assertEquals(Set.of("LOADER_MISMATCH"), criticalsFor(dir, config(ServerMode.FORGE, ModLoader.FORGE, GameVersion.V1_21_1, ""), universal));
+        assertEquals(Set.of(), criticalsFor(dir, config(ServerMode.NEOFORGE, ModLoader.NEOFORGE, GameVersion.V1_20_1, ""),
+            Map.of("META-INF/mods.toml", toml("forge", "[47,)", "[1.20.1]"))));
+    }
+
+    @Test
+    void analyzerComparesTheInstalledLoaderVersion(@TempDir Path dir) throws IOException {
+        var neo = Map.of("META-INF/neoforge.mods.toml", toml("neoforge", "[21.1.200,)", "[1.21.1]"));
+        assertEquals(Set.of("LOADER_VERSION_MISMATCH"),
+            criticalsFor(dir, config(ServerMode.NEOFORGE, ModLoader.NEOFORGE, GameVersion.V1_21_1, "21.1.72"), neo));
+        assertEquals(Set.of(), criticalsFor(dir, config(ServerMode.NEOFORGE, ModLoader.NEOFORGE, GameVersion.V1_21_1, "21.1.269"), neo));
+        assertEquals(Set.of(), criticalsFor(dir, config(ServerMode.NEOFORGE, ModLoader.NEOFORGE, GameVersion.V1_21_1, ""), neo));
+
+        // Las versiones 26.x de NeoForge tienen 4 numeros y el ultimo es el que cambia
+        var neo26 = Map.of("META-INF/neoforge.mods.toml", toml("neoforge", "[26.1.2.100,)", "[26.1.2]"));
+        assertEquals(Set.of("LOADER_VERSION_MISMATCH"),
+            criticalsFor(dir, config(ServerMode.NEOFORGE, ModLoader.NEOFORGE, GameVersion.V26_1_2, "26.1.2.5"), neo26));
+
+        var fabric = Map.of("fabric.mod.json", "{\"schemaVersion\":1,\"id\":\"m\",\"version\":\"1.0\",\"depends\":{\"fabricloader\":\">=0.16.10\"}}");
+        assertEquals(Set.of("LOADER_VERSION_MISMATCH"),
+            criticalsFor(dir, config(ServerMode.FABRIC, ModLoader.FABRIC, GameVersion.V1_21_1, "0.16.9"), fabric));
+
+        // La version de Arclight no es la de Forge: no se puede comparar
+        var forge = Map.of("META-INF/mods.toml", toml("forge", "[47.2,)", "[1.20.1]"));
+        assertEquals(Set.of(), criticalsFor(dir, config(ServerMode.MODS_AND_PLUGINS, ModLoader.FORGE, GameVersion.V1_20_1, "1.0.6"), forge));
+    }
+
+    @Test
+    void legacyMcmodInfoNeverBlocksA1_12_2Server(@TempDir Path dir) throws IOException {
+        var forge = config(ServerMode.FORGE, ModLoader.FORGE, GameVersion.V1_12_2, "14.23.5.2859");
+        for (String extra : new String[] {"\"mcversion\":\"1.12\"", "\"mcversion\":\"${mcversion}\"",
+            "\"mcversion\":\"1.12.2\",\"requiredMods\":[\"Forge@[14.23.5.2768,)\",\"otromod\"]"}) {
+            assertEquals(Set.of(), criticalsFor(dir, forge, Map.of("mcmod.info", "[{\"modid\":\"m\",\"version\":\"1\"," + extra + "}]")), extra);
+        }
     }
 }

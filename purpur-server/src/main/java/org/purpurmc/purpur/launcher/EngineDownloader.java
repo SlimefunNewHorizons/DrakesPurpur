@@ -16,9 +16,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -31,16 +30,18 @@ public final class EngineDownloader {
 
     private static final String USER_AGENT = "DrakesPurpur-Launcher/26.2 (https://github.com/SlimefunNewHorizons/DrakesPurpur)";
     private static final Pattern XML_VERSION = Pattern.compile("<version>([^<]+)</version>");
+    private static final Pattern ARGS_LIBRARY = Pattern.compile("libraries[/\\\\][^\\s;:\"]+\\.jar");
+    private static final String ARCLIGHT_RELEASES = "https://api.github.com/repos/IzzelAliz/Arclight/releases?per_page=100";
 
     public record ModrinthFile(String url, String filename) {}
 
-    public record DownloadResult(boolean ok, Path launchTarget, String message) {
-        public static DownloadResult ok(Path target, String msg) {
-            return new DownloadResult(true, target, msg);
+    public record DownloadResult(boolean ok, Path launchTarget, String loaderVersion, String message) {
+        public static DownloadResult ok(Path target, String loaderVersion, String msg) {
+            return new DownloadResult(true, target, loaderVersion, msg);
         }
 
         public static DownloadResult fail(String msg) {
-            return new DownloadResult(false, null, msg);
+            return new DownloadResult(false, null, "", msg);
         }
     }
 
@@ -48,79 +49,105 @@ public final class EngineDownloader {
 
     public static DownloadResult ensureEngine(Path baseDir, LauncherConfig cfg, CompatibilityMatrix.SupportPlan plan,
                                               Path engineDir, String javaBin) {
+        Path custom = null;
         if (cfg.customServerJar() != null && !cfg.customServerJar().isBlank()) {
-            Path custom = Path.of(cfg.customServerJar());
-            if (!custom.isAbsolute()) {
-                custom = baseDir.resolve(custom).normalize();
+            custom = baseDir.resolve(cfg.customServerJar()).normalize();
+            if (!Files.isRegularFile(custom)) {
+                return DownloadResult.fail("custom-server-jar no existe: " + custom);
             }
-            if (Files.isRegularFile(custom)) {
-                if (plan.usesConnector() && cfg.autoDownload()) {
-                    ensureConnectorMods(baseDir, cfg);
-                }
-                return DownloadResult.ok(custom, "Usando custom-server-jar: " + custom);
-            }
-            return DownloadResult.fail("custom-server-jar no existe: " + custom);
-        }
-
-        try {
-            Files.createDirectories(engineDir);
-            Path existing = findInstalledLaunchTarget(engineDir);
-            if (existing != null) {
-                if (plan.usesConnector() && cfg.autoDownload()) {
-                    ensureConnectorMods(baseDir, cfg);
-                }
-                return DownloadResult.ok(existing, "Motor ya instalado en " + existing);
-            }
-        } catch (IOException e) {
-            return DownloadResult.fail("No se pudo inspeccionar " + engineDir + ": " + e.getMessage());
-        }
-
-        if (plan.level() == CompatibilityMatrix.SupportLevel.MANUAL_JAR_ONLY) {
-            return DownloadResult.fail(plan.summary() + " requiere colocacion manual del JAR. "
-                + plan.warningOrReason() + " Ruta sugerida en drakes-data/launcher.yml -> custom-server-jar.");
-        }
-        if (!cfg.autoDownload()) {
-            return DownloadResult.fail("auto-download=false y no hay JAR instalado en " + engineDir
-                + ". Activa auto-download o configura custom-server-jar.");
         }
 
         HttpClient http = HttpClient.newBuilder()
             .followRedirects(HttpClient.Redirect.NORMAL)
             .connectTimeout(Duration.ofSeconds(15))
             .build();
-
-        String mc = cfg.version().mcVersion();
+        boolean canDownload = cfg.autoDownload() && plan.level() == CompatibilityMatrix.SupportLevel.MANAGED_DOWNLOAD;
+        boolean hasLoader = plan.engine() != CompatibilityMatrix.EngineKind.PURPUR_OR_PAPER_EXTERNAL;
+        String version = hasLoader ? cfg.loaderVersion() : "";
         try {
-            Path target = switch (plan.engine()) {
-                case FABRIC -> installFabric(http, engineDir, mc);
-                case FORGE -> installForge(http, engineDir, mc, javaBin);
-                case NEOFORGE -> installNeoForge(http, engineDir, mc, javaBin);
-                case PURPUR_OR_PAPER_EXTERNAL -> installPurpurOrPaper(http, engineDir, mc);
-                case ARCLIGHT -> installArclight(http, engineDir, mc, cfg.primaryLoader());
-                case CONNECTOR_FORGE_FABRIC -> {
-                    Path t = installForge(http, engineDir, mc, javaBin);
-                    ensureConnectorMods(http, baseDir, cfg);
-                    yield t;
-                }
-                case CONNECTOR_NEOFORGE_FABRIC -> {
-                    Path t = installNeoForge(http, engineDir, mc, javaBin);
-                    ensureConnectorMods(http, baseDir, cfg);
-                    yield t;
-                }
-                default -> null;
-            };
-            if (target == null) {
-                return DownloadResult.fail("No se encontro descarga oficial automatica para " + plan.summary()
-                    + ". Indica custom-server-jar en drakes-data/launcher.yml.");
+            Files.createDirectories(engineDir);
+            if (plan.usesConnector() && cfg.autoDownload()) {
+                ensureConnectorMods(http, engineDir, cfg);
             }
-            return DownloadResult.ok(target, "Motor instalado en " + target);
+            if (custom != null) {
+                return DownloadResult.ok(custom, version, "Usando custom-server-jar: " + custom);
+            }
+            if (version.isBlank() && canDownload) {
+                try {
+                    version = latestLoaderVersion(http, plan, cfg);
+                } catch (Exception e) {
+                    if (findInstalledLaunchTarget(engineDir, "") == null) throw e;
+                    System.out.println("[DrakesLauncher] AVISO: no se pudo consultar la ultima version (" + e.getMessage()
+                        + "); se usa la instalada.");
+                }
+            }
+
+            Path installed = findInstalledLaunchTarget(engineDir, version);
+            if (installed != null && canDownload && installed.toString().endsWith("_args.txt")
+                && !areArgsLibrariesPresent(engineDir, installed)) {
+                System.out.println("[DrakesLauncher] Instalacion incompleta en " + engineDir + " (faltan librerias); se completara.");
+                installed = null;
+            }
+            if (installed != null) {
+                return DownloadResult.ok(installed, version, "Motor ya instalado en " + installed);
+            }
+            if (plan.level() == CompatibilityMatrix.SupportLevel.MANUAL_JAR_ONLY) {
+                return DownloadResult.fail(plan.summary() + " requiere colocacion manual del JAR. "
+                    + plan.warningOrReason() + " Ruta sugerida en drakes-data/launcher.yml -> custom-server-jar.");
+            }
+            if (!canDownload) {
+                return DownloadResult.fail("auto-download=false y no hay motor " + version + " instalado en " + engineDir
+                    + ". Activa auto-download o configura custom-server-jar.");
+            }
+
+            Path target = install(http, plan, cfg, engineDir, version, javaBin);
+            if (target == null) {
+                return DownloadResult.fail("No se encontro descarga oficial de " + plan.summary() + " " + version
+                    + ". Revisa loader-version o indica custom-server-jar en drakes-data/launcher.yml.");
+            }
+            return DownloadResult.ok(target, version, "Motor instalado en " + target);
         } catch (Exception e) {
             return DownloadResult.fail("Error descargando/instalando " + plan.summary() + ": " + e.getMessage()
                 + ". Puedes colocar el JAR manualmente y configurar custom-server-jar.");
         }
     }
 
-    static Path findInstalledLaunchTarget(Path engineDir) throws IOException {
+    /** Version del cargador a instalar cuando loader-version esta vacio; "" si el motor no tiene cargador (Purpur/Paper). */
+    private static String latestLoaderVersion(HttpClient http, CompatibilityMatrix.SupportPlan plan, LauncherConfig cfg) throws Exception {
+        String mc = cfg.version().mcVersion();
+        String version = switch (plan.engine()) {
+            case FABRIC -> pickFabricLoaderVersion(getString(http, "https://meta.fabricmc.net/v2/versions/loader"));
+            case FORGE, CONNECTOR_FORGE_FABRIC ->
+                pickForgeBuild(getString(http, "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json"), mc);
+            case NEOFORGE, CONNECTOR_NEOFORGE_FABRIC ->
+                pickNeoForgeVersion(getString(http, neoForgeMaven(mc) + "/maven-metadata.xml"), mc);
+            case ARCLIGHT -> {
+                String url = pickArclightAssetUrl(getString(http, ARCLIGHT_RELEASES), mc, cfg.primaryLoader(), "");
+                yield url == null ? null : arclightVersion(url, mc, cfg.primaryLoader());
+            }
+            default -> "";
+        };
+        if (version == null) {
+            throw new IOException("no hay build publicado para Minecraft " + mc);
+        }
+        return version;
+    }
+
+    private static Path install(HttpClient http, CompatibilityMatrix.SupportPlan plan, LauncherConfig cfg, Path engineDir,
+                                String version, String javaBin) throws Exception {
+        String mc = cfg.version().mcVersion();
+        return switch (plan.engine()) {
+            case FABRIC -> installFabric(http, engineDir, mc, version);
+            case FORGE, CONNECTOR_FORGE_FABRIC -> installForge(http, engineDir, mc, version, javaBin);
+            case NEOFORGE, CONNECTOR_NEOFORGE_FABRIC -> installNeoForge(http, engineDir, mc, version, javaBin);
+            case PURPUR_OR_PAPER_EXTERNAL -> installPurpurOrPaper(http, engineDir, mc);
+            case ARCLIGHT -> installArclight(http, engineDir, mc, cfg.primaryLoader(), version);
+            default -> null;
+        };
+    }
+
+    /** Busca el motor instalado de esa version del cargador, o cualquiera si {@code version} esta vacia. */
+    static Path findInstalledLaunchTarget(Path engineDir, String version) throws IOException {
         if (!Files.isDirectory(engineDir)) return null;
         boolean isWin = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
         String argsName = isWin ? "win_args.txt" : "unix_args.txt";
@@ -129,63 +156,57 @@ public final class EngineDownloader {
         if (Files.isDirectory(libraries)) {
             try (Stream<Path> walk = Files.walk(libraries, 6)) {
                 Path args = walk.filter(p -> Files.isRegularFile(p) && p.getFileName().toString().equals(argsName))
+                    .filter(p -> version.isBlank() || ("-" + p.getParent().getFileName()).endsWith("-" + version))
                     .findFirst().orElse(null);
-                if (args != null) {
-                    if (areArgsLibrariesPresent(engineDir, args)) {
-                        return args;
-                    }
-                    System.out.println("[DrakesLauncher] Instalacion incompleta detectada en " + engineDir
-                        + " (faltan librerias de " + argsName + "); se completara automaticamente.");
-                    return null;
-                }
+                if (args != null) return args;
             }
         }
         Path serverJar = engineDir.resolve("server.jar");
-        if (Files.isRegularFile(serverJar)) return serverJar;
+        if (version.isBlank() && Files.isRegularFile(serverJar)) return serverJar;
 
+        Pattern ofVersion = Pattern.compile(".*-" + Pattern.quote(version) + "(-universal)?\\.jar", Pattern.CASE_INSENSITIVE);
         try (Stream<Path> files = Files.list(engineDir)) {
             return files.filter(p -> Files.isRegularFile(p))
                 .filter(p -> {
                     String n = p.getFileName().toString().toLowerCase(Locale.ROOT);
-                    return n.endsWith(".jar") && !n.endsWith("-installer.jar");
+                    // minecraft_server.*.jar es el vanilla que Forge 1.12.2 deja al lado: arrancaria sin mods
+                    return n.endsWith(".jar") && !n.endsWith("-installer.jar") && !n.startsWith("minecraft_server")
+                        && (version.isBlank() || ofVersion.matcher(n).matches());
                 })
                 .findFirst().orElse(null);
         }
     }
 
-    private static Path installFabric(HttpClient http, Path engineDir, String mc) throws Exception {
-        String loaders = getString(http, "https://meta.fabricmc.net/v2/versions/loader");
-        String installers = getString(http, "https://meta.fabricmc.net/v2/versions/installer");
-        String loaderVer = pickFabricLoaderVersion(loaders);
-        String installerVer = pickFabricInstallerVersion(installers);
-        if (loaderVer == null || installerVer == null) return null;
+    private static Path installFabric(HttpClient http, Path engineDir, String mc, String loaderVer) throws Exception {
+        String installerVer = pickFabricInstallerVersion(getString(http, "https://meta.fabricmc.net/v2/versions/installer"));
+        if (installerVer == null) return null;
         String url = "https://meta.fabricmc.net/v2/versions/loader/" + mc + "/" + loaderVer + "/" + installerVer + "/server/jar";
         Path out = engineDir.resolve("fabric-server-" + mc + "-" + loaderVer + ".jar");
         downloadFile(http, url, out);
         return out;
     }
 
-    private static Path installForge(HttpClient http, Path engineDir, String mc, String javaBin) throws Exception {
-        String promoJson = getString(http, "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json");
-        String build = pickForgeBuild(promoJson, mc);
-        if (build == null) return null;
+    private static Path installForge(HttpClient http, Path engineDir, String mc, String build, String javaBin) throws Exception {
         String fullVer = mc + "-" + build;
         String url = "https://maven.minecraftforge.net/net/minecraftforge/forge/" + fullVer + "/forge-" + fullVer + "-installer.jar";
         Path installer = engineDir.resolve("forge-" + fullVer + "-installer.jar");
         downloadFile(http, url, installer);
         runInstaller(engineDir, javaBin, installer);
-        return findInstalledLaunchTarget(engineDir);
+        return findInstalledLaunchTarget(engineDir, build);
     }
 
-    private static Path installNeoForge(HttpClient http, Path engineDir, String mc, String javaBin) throws Exception {
-        String xml = getString(http, "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml");
-        String ver = pickNeoForgeVersion(xml, mc);
-        if (ver == null) return null;
-        String url = "https://maven.neoforged.net/releases/net/neoforged/neoforge/" + ver + "/neoforge-" + ver + "-installer.jar";
-        Path installer = engineDir.resolve("neoforge-" + ver + "-installer.jar");
-        downloadFile(http, url, installer);
+    /** NeoForge 1.20.1 se publico como {@code forge} con version {@code 1.20.1-47.1.x}; despues paso a {@code neoforge}. */
+    private static String neoForgeMaven(String mc) {
+        return "https://maven.neoforged.net/releases/net/neoforged/" + (mc.equals("1.20.1") ? "forge" : "neoforge");
+    }
+
+    private static Path installNeoForge(HttpClient http, Path engineDir, String mc, String ver, String javaBin) throws Exception {
+        String fullVer = mc.equals("1.20.1") ? mc + "-" + ver : ver;
+        String jar = (mc.equals("1.20.1") ? "forge-" : "neoforge-") + fullVer + "-installer.jar";
+        Path installer = engineDir.resolve(jar);
+        downloadFile(http, neoForgeMaven(mc) + "/" + fullVer + "/" + jar, installer);
         runInstaller(engineDir, javaBin, installer);
-        return findInstalledLaunchTarget(engineDir);
+        return findInstalledLaunchTarget(engineDir, ver);
     }
 
     private static Path installPurpurOrPaper(HttpClient http, Path engineDir, String mc) throws Exception {
@@ -196,17 +217,15 @@ public final class EngineDownloader {
         } catch (IOException ignored) {
             Files.deleteIfExists(purpurOut);
         }
-        String paperMeta = getString(http, "https://api.papermc.io/v2/projects/paper/versions/" + mc);
-        String paperUrl = pickPaperLatestJarUrl(paperMeta, mc);
+        String paperUrl = pickPaperLatestJarUrl(getString(http, "https://fill.papermc.io/v3/projects/paper/versions/" + mc + "/builds/latest"));
         if (paperUrl == null) return null;
         Path paperOut = engineDir.resolve("paper-" + mc + ".jar");
         downloadFile(http, paperUrl, paperOut);
         return paperOut;
     }
 
-    private static Path installArclight(HttpClient http, Path engineDir, String mc, ModLoader loader) throws Exception {
-        String releases = getString(http, "https://api.github.com/repos/IzzelAliz/Arclight/releases?per_page=20");
-        String url = pickArclightAssetUrl(releases, mc, loader);
+    private static Path installArclight(HttpClient http, Path engineDir, String mc, ModLoader loader, String version) throws Exception {
+        String url = pickArclightAssetUrl(getString(http, ARCLIGHT_RELEASES), mc, loader, version);
         if (url == null) return null;
         String fn = url.substring(url.lastIndexOf('/') + 1);
         Path out = engineDir.resolve(fn);
@@ -214,25 +233,14 @@ public final class EngineDownloader {
         return out;
     }
 
-    private static void ensureConnectorMods(Path baseDir, LauncherConfig cfg) {
-        HttpClient http = HttpClient.newBuilder()
-            .followRedirects(HttpClient.Redirect.NORMAL)
-            .connectTimeout(Duration.ofSeconds(15))
-            .build();
-        try {
-            ensureConnectorMods(http, baseDir, cfg);
-        } catch (Exception ignored) {
-        }
-    }
-
-    private static void ensureConnectorMods(HttpClient http, Path baseDir, LauncherConfig cfg) throws Exception {
-        Path modsDir = baseDir.resolve("mods");
+    private static void ensureConnectorMods(HttpClient http, Path serverDir, LauncherConfig cfg) throws Exception {
+        Path modsDir = serverDir.resolve("mods");
         Files.createDirectories(modsDir);
         boolean hasConnector = false;
         boolean hasForgified = false;
         try (Stream<Path> files = Files.list(modsDir)) {
             for (Path p : files.filter(Files::isRegularFile).toList()) {
-                var desc = ModCompatibilityAnalyzer.inspectFile(p);
+                var desc = ModCompatibilityAnalyzer.inspectFile(p, Set.of());
                 if (desc != null) {
                     if (desc.isSinytraConnector()) hasConnector = true;
                     if (desc.isForgifiedFabricApi()) hasForgified = true;
@@ -242,12 +250,12 @@ public final class EngineDownloader {
         String mc = cfg.version().mcVersion();
         String loader = cfg.primaryLoader() == ModLoader.FABRIC ? cfg.secondaryLoader().id() : cfg.primaryLoader().id();
         if (!hasConnector) {
-            ModrinthFile f = fetchModrinth(http, "sinytra-connector", mc, loader);
-            if (f != null) downloadFile(http, f.url(), modsDir.resolve(f.filename()));
+            ModrinthFile f = fetchModrinth(http, "connector", mc, loader);
+            downloadFile(http, f.url(), modsDir.resolve(f.filename()));
         }
         if (!hasForgified) {
             ModrinthFile f = fetchModrinth(http, "forgified-fabric-api", mc, loader);
-            if (f != null) downloadFile(http, f.url(), modsDir.resolve(f.filename()));
+            downloadFile(http, f.url(), modsDir.resolve(f.filename()));
         }
     }
 
@@ -255,7 +263,11 @@ public final class EngineDownloader {
         String qLoaders = URLEncoder.encode("[\"" + loader + "\"]", StandardCharsets.UTF_8);
         String qMc = URLEncoder.encode("[\"" + mc + "\"]", StandardCharsets.UTF_8);
         String json = getString(http, "https://api.modrinth.com/v2/project/" + slug + "/version?loaders=" + qLoaders + "&game_versions=" + qMc);
-        return pickModrinthPrimaryFile(json, mc, loader);
+        ModrinthFile file = pickModrinthPrimaryFile(json, mc, loader);
+        if (file == null) {
+            throw new IOException("Modrinth no tiene " + slug + " para " + loader + " " + mc);
+        }
+        return file;
     }
 
     private static void runInstaller(Path engineDir, String javaBin, Path installerJar) throws Exception {
@@ -340,14 +352,11 @@ public final class EngineDownloader {
     }
 
     public static String pickNeoForgeVersion(String mavenMetadataXml, String mcVersion) {
-        String prefix = switch (mcVersion) {
-            case "1.21.1" -> "21.1.";
-            case "1.20.1" -> "47.1.";
-            case "26.1.2" -> "26.1.";
-            case "26.2" -> "26.2.";
-            case "26.4" -> "26.4.";
-            default -> mcVersion + ".";
-        };
+        // 1.21.1 -> 21.1.x | 26.4 -> 26.4.0.x | 26.1.2 -> 26.1.2.x | 1.20.1 -> 1.20.1-47.1.x (se devuelve 47.1.x)
+        boolean legacy = mcVersion.equals("1.20.1");
+        String prefix = legacy ? "1.20.1-"
+            : mcVersion.startsWith("1.") ? mcVersion.substring(2) + "."
+            : mcVersion.indexOf('.') == mcVersion.lastIndexOf('.') ? mcVersion + ".0." : mcVersion + ".";
         Matcher m = XML_VERSION.matcher(mavenMetadataXml);
         String bestStable = null;
         String bestAny = null;
@@ -360,7 +369,8 @@ public final class EngineDownloader {
                 }
             }
         }
-        return bestStable != null ? bestStable : bestAny;
+        String best = bestStable != null ? bestStable : bestAny;
+        return legacy && best != null ? best.substring(prefix.length()) : best;
     }
 
     public static ModrinthFile pickModrinthPrimaryFile(String versionsJson, String mcVersion, String loader) {
@@ -389,62 +399,47 @@ public final class EngineDownloader {
         return null;
     }
 
-    static boolean areArgsLibrariesPresent(Path engineDir, Path argsFile) {
-        try {
-            String content = Files.readString(argsFile, StandardCharsets.UTF_8);
-            int checked = 0;
-            for (String rawLine : content.split("\\R")) {
-                String trimmed = rawLine.trim();
-                if (trimmed.startsWith("-DlegacyClassPath=")) {
-                    String val = trimmed.substring("-DlegacyClassPath=".length());
-                    if (val.isEmpty()) continue;
-                    String sep = val.contains(";") ? ";" : ":";
-                    for (String entry : val.split(Pattern.quote(sep))) {
-                        if (entry.isBlank()) continue;
-                        checked++;
-                        Path p = Path.of(entry);
-                        if (!p.isAbsolute()) p = engineDir.resolve(p).normalize();
-                        if (!Files.isRegularFile(p)) {
-                            return false;
-                        }
-                    }
-                }
+    static boolean areArgsLibrariesPresent(Path engineDir, Path argsFile) throws IOException {
+        Matcher m = ARGS_LIBRARY.matcher(Files.readString(argsFile, StandardCharsets.UTF_8));
+        while (m.find()) {
+            if (!Files.isRegularFile(engineDir.resolve(m.group().replace('\\', '/')))) {
+                return false;
             }
-            return checked == 0 || checked > 0;
-        } catch (IOException e) {
-            return false;
         }
+        return true;
     }
 
-    public static String pickArclightAssetUrl(String releasesJson, String mcVersion, ModLoader loader) {
-        JsonArray releases = JsonParser.parseString(releasesJson).getAsJsonArray();
-        String loaderTok = loader.id().toLowerCase(Locale.ROOT);
-        Pattern mcPattern = Pattern.compile("(^|[^0-9.])" + Pattern.quote(mcVersion.toLowerCase(Locale.ROOT)) + "($|[^0-9.])");
-        for (JsonElement el : releases) {
+    /** Los JAR se llaman {@code arclight-<cargador>-<mc>-<version>.jar}. */
+    private static String arclightPrefix(String mcVersion, ModLoader loader) {
+        return "arclight-" + loader.id() + "-" + mcVersion + "-";
+    }
+
+    public static String arclightVersion(String assetUrl, String mcVersion, ModLoader loader) {
+        String name = assetUrl.substring(assetUrl.lastIndexOf('/') + 1);
+        return name.substring(arclightPrefix(mcVersion, loader).length(), name.length() - ".jar".length());
+    }
+
+    /** Primer JAR (el mas reciente) para ese cargador y Minecraft; con {@code version}, exactamente ese. */
+    public static String pickArclightAssetUrl(String releasesJson, String mcVersion, ModLoader loader, String version) {
+        String prefix = arclightPrefix(mcVersion, loader);
+        for (JsonElement el : JsonParser.parseString(releasesJson).getAsJsonArray()) {
             JsonObject rel = el.getAsJsonObject();
             if (!rel.has("assets") || !rel.get("assets").isJsonArray()) continue;
-            List<String> urls = new ArrayList<>();
             for (JsonElement ae : rel.getAsJsonArray("assets")) {
                 JsonObject ao = ae.getAsJsonObject();
-                String name = ao.get("name").getAsString().toLowerCase(Locale.ROOT);
-                if (!name.endsWith(".jar") || name.contains("sources") || name.contains("javadoc")) continue;
-                if (mcPattern.matcher(name).find() && name.contains(loaderTok)) {
-                    urls.add(ao.get("browser_download_url").getAsString());
+                String name = ao.get("name").getAsString();
+                if (version.isBlank() ? name.startsWith(prefix) && name.endsWith(".jar") : name.equals(prefix + version + ".jar")) {
+                    return ao.get("browser_download_url").getAsString();
                 }
             }
-            if (!urls.isEmpty()) return urls.get(0);
         }
         return null;
     }
 
-    public static String pickPaperLatestJarUrl(String projectVersionJson, String mcVersion) {
-        JsonObject obj = JsonParser.parseString(projectVersionJson).getAsJsonObject();
-        if (!obj.has("builds") || !obj.get("builds").isJsonArray()) return null;
-        JsonArray builds = obj.getAsJsonArray("builds");
-        if (builds.isEmpty()) return null;
-        int latest = builds.get(builds.size() - 1).getAsInt();
-        return "https://api.papermc.io/v2/projects/paper/versions/" + mcVersion + "/builds/" + latest
-            + "/downloads/paper-" + mcVersion + "-" + latest + ".jar";
+    public static String pickPaperLatestJarUrl(String buildJson) {
+        JsonObject build = JsonParser.parseString(buildJson).getAsJsonObject();
+        JsonObject downloads = build.has("downloads") ? build.getAsJsonObject("downloads") : new JsonObject();
+        return downloads.has("server:default") ? downloads.getAsJsonObject("server:default").get("url").getAsString() : null;
     }
 
     private static boolean containsIgnoreCase(JsonArray arr, String target) {

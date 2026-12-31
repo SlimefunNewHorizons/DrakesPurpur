@@ -269,6 +269,9 @@ pub enum Event {
         pos: Pos,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         data: Option<String>,
+        /// Desplegador: sus datos al caer, con la mano de ese momento (vale más que la de `data`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deployer: Option<DeployerInfo>,
     },
     /// `moved`: el bloque vuelve de una estructura y sus datos están como cuando se levantó; el mod los gira y corre
     /// y después manda su `SetData`. `structure`: lo que el host tiene guardado de un controlador (nada = sin armar).
@@ -660,13 +663,30 @@ pub struct ContraptionRules {
 }
 
 /// Datos que el host lee de un bloque del mod: `group`, todas las posiciones del grupo (también la propia) de una
-/// cinta o una columna de tanques, que viajan juntas o ninguna; `chassis`, el alcance de un chasis.
+/// cinta o una columna de tanques, que viajan juntas o ninguna; `chassis`, el alcance de un chasis; `deployer`, con qué
+/// trabaja un desplegador montado.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct HostInfo {
     #[serde(default)]
     pub group: Vec<Pos>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chassis: Option<ChassisInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployer: Option<DeployerInfo>,
+}
+
+/// Desplegador montado en una estructura: `punch`, golpea en vez de usar; `owner`, quien lo colocó; `filter`, el id que
+/// deja pasar; `held`, la mano; `parts`, el modelo de cada pieza mientras viaja, por índice.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct DeployerInfo {
+    pub punch: bool,
+    pub owner: String,
+    #[serde(default)]
+    pub filter: Option<String>,
+    #[serde(default)]
+    pub held: Option<ItemStackRef>,
+    #[serde(default)]
+    pub parts: Vec<String>,
 }
 
 /// Chasis de Create: `axis` es el eje del bloque; `sticky`, las caras pegajosas; `range`, el alcance en bloques.
@@ -688,6 +708,7 @@ pub enum ChassisKind {
 
 /// Cómo volvió un bloque de una estructura (`ContraptionTransform` del host): cada posición pasa a
 /// `center + R(p − center)`, girada `quarter_turns` cuartos sobre `axis`, y después `shift` bloques en `dir`.
+/// `deployer`: un desplegador vuelve con la mano que le quedó.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Moved {
     pub center: Pos,
@@ -695,6 +716,8 @@ pub struct Moved {
     pub quarter_turns: i32,
     pub dir: Face,
     pub shift: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployer: Option<DeployerInfo>,
 }
 
 /// Lo que el host tiene guardado de la estructura de un controlador.

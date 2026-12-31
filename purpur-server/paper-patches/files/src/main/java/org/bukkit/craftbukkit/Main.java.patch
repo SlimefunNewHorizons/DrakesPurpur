@@ -1,6 +1,6 @@
 --- a/src/main/java/org/bukkit/craftbukkit/Main.java
 +++ b/src/main/java/org/bukkit/craftbukkit/Main.java
-@@ -139,6 +_,18 @@
+@@ -139,6 +_,19 @@
                          .defaultsTo(new File[] {})
                          .describedAs("Plugin directory");
  
@@ -20,7 +20,7 @@
                  this.accepts("server-name", "Name of the server")
                          .withRequiredArg()
                          .ofType(String.class)
-@@ -201,6 +_,20 @@
+@@ -201,6 +_,26 @@
                  System.setProperty("library.jansi.version", "Paper"); // Paper - set meaningless jansi version to prevent git builds from crashing on Windows
                  System.setProperty("jdk.console", "java.base"); // Paper - revert default console provider back to java.base so we can have our own jline
  
@@ -45,3 +45,5 @@
 +                // DrakesPurpur end
 +
                  io.papermc.paper.PaperBootstrap.boot(options);
+             } catch (Throwable t) {
+                 t.printStackTrace();

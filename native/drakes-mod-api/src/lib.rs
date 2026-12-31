@@ -773,8 +773,8 @@ mod tests {
     #[test]
     fn stage2_messages_roundtrip() {
         let pos = || Pos::new("w", 0, 0, 0);
-        let moved = Moved { center: pos(), axis: Axis::Y, quarter_turns: 1, dir: Face::East, shift: 2 };
-        let set = Cmd::SetData { pos: pos(), data: "{}".into(), host_info: Some(HostInfo { group: vec![pos(), pos().offset(1, 0, 0)], chassis: None }) };
+        let moved = Moved { center: pos(), axis: Axis::Y, quarter_turns: 1, dir: Face::East, shift: 2, deployer: None };
+        let set = Cmd::SetData { pos: pos(), data: "{}".into(), host_info: Some(HostInfo { group: vec![pos(), pos().offset(1, 0, 0)], chassis: None, deployer: None }) };
         let v = serde_json::to_value(&set).unwrap();
         assert_eq!(v["host_info"]["group"][1]["x"], 1);
         assert_eq!(serde_json::from_value::<Cmd>(v).unwrap(), set);
@@ -790,7 +790,7 @@ mod tests {
         assert_eq!(v["moved"]["dir"], "east");
         assert_eq!(v["structure"]["blocks"], 12);
         assert_eq!(serde_json::from_value::<Event>(v).unwrap(), loaded);
-        let broken = Event::Broken { pos: pos(), data: Some("{\"a\":1}".into()) };
+        let broken = Event::Broken { pos: pos(), data: Some("{\"a\":1}".into()), deployer: None };
         assert_eq!(serde_json::from_value::<Event>(serde_json::to_value(&broken).unwrap()).unwrap(), broken);
         let assemble = Cmd::Assemble {
             pos: pos(),
@@ -814,7 +814,7 @@ mod tests {
         let bare = Event::Loaded { pos: pos(), block: "create:shaft".into(), data: None, moved: None, structure: None };
         let v = serde_json::to_value(&bare).unwrap();
         assert!(v.get("moved").is_none() && v.get("structure").is_none(), "{v}");
-        let v = serde_json::to_value(Event::Broken { pos: pos(), data: None }).unwrap();
+        let v = serde_json::to_value(Event::Broken { pos: pos(), data: None, deployer: None }).unwrap();
         assert!(v.get("data").is_none(), "{v}");
         let v = serde_json::to_value(Cmd::Assemble {
             pos: pos(),
@@ -834,13 +834,49 @@ mod tests {
     }
 
     #[test]
+    fn deployer_info_roundtrip() {
+        let pos = || Pos::new("world", 1, 2, 3);
+        let info = DeployerInfo {
+            punch: true,
+            owner: "Steve".into(),
+            filter: Some("minecraft:stone".into()),
+            held: Some(ItemStackRef { id: "minecraft:cobblestone".into(), count: 3, components: Some("{}".into()) }),
+            parts: vec!["a".into(), "b".into(), "c".into()],
+        };
+        let set = Cmd::SetData {
+            pos: pos(),
+            data: "{}".into(),
+            host_info: Some(HostInfo { group: vec![], chassis: None, deployer: Some(info.clone()) }),
+        };
+        let v = serde_json::to_value(&set).unwrap();
+        assert_eq!(v["host_info"]["deployer"]["held"]["count"], 3);
+        assert_eq!(v["host_info"]["deployer"]["parts"][1], "b");
+        assert_eq!(serde_json::from_value::<Cmd>(v).unwrap(), set);
+        let moved = |deployer| Moved { center: pos(), axis: Axis::Y, quarter_turns: 1, dir: Face::East, shift: 2, deployer };
+        let loaded = |m| Event::Loaded { pos: pos(), block: "create:deployer".into(), data: None, moved: Some(m), structure: None };
+        let broken = |deployer| Event::Broken { pos: pos(), data: None, deployer };
+        for ev in [loaded(moved(Some(info.clone()))), broken(Some(info))] {
+            assert_eq!(serde_json::from_value::<Event>(serde_json::to_value(&ev).unwrap()).unwrap(), ev);
+        }
+        // Sin él no se escribe, y lo viejo (sin la clave) se lee.
+        let v = serde_json::to_value(HostInfo { group: vec![], chassis: None, deployer: None }).unwrap();
+        assert!(v.get("deployer").is_none(), "{v}");
+        let v = serde_json::to_value(loaded(moved(None))).unwrap();
+        assert!(v["moved"].get("deployer").is_none(), "{v}");
+        assert_eq!(serde_json::from_value::<Event>(v).unwrap(), loaded(moved(None)));
+        let v = serde_json::to_value(broken(None)).unwrap();
+        assert!(v.get("deployer").is_none(), "{v}");
+        assert_eq!(serde_json::from_value::<Event>(v).unwrap(), broken(None));
+    }
+
+    #[test]
     fn stage2_old_messages_parse() {
         let ev: Event =
             serde_json::from_str(&format!(r#"{{"type":"loaded","pos":{POS},"block":"create:shaft","data":null}}"#)).unwrap();
         let pos = Pos::new("world", 1, 2, 3);
         assert_eq!(ev, Event::Loaded { pos: pos.clone(), block: "create:shaft".into(), data: None, moved: None, structure: None });
         let ev: Event = serde_json::from_str(&format!(r#"{{"type":"broken","pos":{POS}}}"#)).unwrap();
-        assert_eq!(ev, Event::Broken { pos, data: None });
+        assert_eq!(ev, Event::Broken { pos, data: None, deployer: None });
         let r: ContraptionRules =
             serde_json::from_str(r#"{"immovable":[],"fragile":[],"max_blocks":979,"max_poles":64,"max_line":16}"#).unwrap();
         assert!(r.hanging.is_empty());
@@ -855,13 +891,13 @@ mod tests {
         assert_eq!(serde_json::from_value::<Event>(v).unwrap(), ev);
         assert_eq!(serde_json::to_value(ControllerKind::Windmill).unwrap(), "windmill");
         let chassis = ChassisInfo { kind: ChassisKind::Secondary, axis: Axis::Y, range: 8, sticky: vec![Face::Up] };
-        let set = Cmd::SetData { pos: pos(), data: "{}".into(), host_info: Some(HostInfo { group: vec![], chassis: Some(chassis) }) };
+        let set = Cmd::SetData { pos: pos(), data: "{}".into(), host_info: Some(HostInfo { group: vec![], chassis: Some(chassis), deployer: None }) };
         let v = serde_json::to_value(&set).unwrap();
         assert_eq!(v["host_info"]["chassis"]["kind"], "secondary");
         assert_eq!(v["host_info"]["chassis"]["sticky"][0], "up");
         assert_eq!(serde_json::from_value::<Cmd>(v).unwrap(), set);
         // Sin chasis, el host_info de la etapa 2 queda igual.
-        let v = serde_json::to_value(HostInfo { group: vec![pos()], chassis: None }).unwrap();
+        let v = serde_json::to_value(HostInfo { group: vec![pos()], chassis: None, deployer: None }).unwrap();
         assert!(v.get("chassis").is_none(), "{v}");
         let r = ContraptionRules {
             immovable: vec![],

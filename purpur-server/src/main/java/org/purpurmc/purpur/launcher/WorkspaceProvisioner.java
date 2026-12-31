@@ -12,7 +12,11 @@ import java.util.List;
  */
 public final class WorkspaceProvisioner {
 
-    public record ProvisionResult(List<String> createdPaths, Path engineDir) {}
+    /** Ajustes de la raiz que hereda un perfil la primera vez: sin ellos se perderian baneos, ops y puerto. */
+    private static final List<String> INHERITED_FILES = List.of("eula.txt", "server.properties", "ops.json", "whitelist.json",
+        "banned-players.json", "banned-ips.json");
+
+    public record ProvisionResult(List<String> createdPaths, boolean newProfile) {}
 
     private WorkspaceProvisioner() {}
 
@@ -22,47 +26,64 @@ public final class WorkspaceProvisioner {
         Path drakesData = baseDir.resolve("drakes-data");
         ensureDir(drakesData, baseDir, created);
 
+        Path serverDir = cfg.serverDir(baseDir, plan);
+        boolean external = plan.level() != CompatibilityMatrix.SupportLevel.NATIVE_PURPUR;
+        boolean newProfile = external && !Files.exists(serverDir.resolve("server.properties"));
+        ensureDir(serverDir, baseDir, created);
+        if (newProfile) {
+            for (String name : INHERITED_FILES) {
+                Path source = baseDir.resolve(name);
+                Path target = serverDir.resolve(name);
+                if (Files.isRegularFile(source) && !Files.exists(target)) {
+                    Files.copy(source, target);
+                    created.add(baseDir.relativize(target).toString());
+                }
+            }
+        }
+
         if (plan.usesModsDir()) {
-            ensureDir(baseDir.resolve("mods"), baseDir, created);
-            ensureDir(baseDir.resolve("config"), baseDir, created);
+            ensureDir(serverDir.resolve("mods"), baseDir, created);
+            ensureDir(serverDir.resolve("config"), baseDir, created);
         }
         if (plan.usesPluginsDir()) {
-            ensureDir(baseDir.resolve("plugins"), baseDir, created);
+            ensureDir(serverDir.resolve("plugins"), baseDir, created);
         }
         if (cfg.mode() == ServerMode.RUST_MODS) {
             ensureDir(drakesData.resolve("no-plugins"), baseDir, created);
         }
         if (plan.usesConnector()) {
-            ensureDir(baseDir.resolve("mods").resolve("connector-replaced"), baseDir, created);
-            ensureDir(baseDir.resolve("mods").resolve("incompatible-disabled"), baseDir, created);
+            ensureDir(serverDir.resolve("mods").resolve("connector-replaced"), baseDir, created);
+            ensureDir(serverDir.resolve("mods").resolve("incompatible-disabled"), baseDir, created);
         } else if (plan.usesModsDir() && cfg.autoQuarantineIncompatible()) {
-            ensureDir(baseDir.resolve("mods").resolve("incompatible-disabled"), baseDir, created);
+            ensureDir(serverDir.resolve("mods").resolve("incompatible-disabled"), baseDir, created);
         }
 
-        // Configurar drakes-data/mods.yml para que DrakesMods solo cargue Rust en modos con Rust activo
-        boolean rustEnabled = cfg.mode() == ServerMode.RUST_MODS
-            || (cfg.mode() == ServerMode.MODS_AND_PLUGINS && cfg.primaryLoader() == ModLoader.RUST);
-        Path modsYml = drakesData.resolve("mods.yml");
-        boolean modsYmlNew = !Files.exists(modsYml);
-        Files.writeString(modsYml,
-            "# Mods Rust de DrakesPurpur: bibliotecas en mods/ (ver /mods).\n"
-                + "# Gestionado por el lanzador segun el modo elegido en drakes-data/launcher.yml.\n"
-                + "enabled: " + rustEnabled + "\n",
-            StandardCharsets.UTF_8);
-        if (modsYmlNew) {
-            created.add(baseDir.relativize(modsYml).toString());
+        // Sin launcher.yml nadie eligio modo: se respeta el mods.yml que tenga el servidor
+        if (!external && Files.exists(baseDir.resolve(LauncherConfig.DEFAULT_PATH))) {
+            boolean rustEnabled = cfg.mode() == ServerMode.RUST_MODS
+                || (cfg.mode() == ServerMode.MODS_AND_PLUGINS && cfg.primaryLoader() == ModLoader.RUST);
+            Path modsYml = drakesData.resolve("mods.yml");
+            boolean modsYmlNew = !Files.exists(modsYml);
+            Files.writeString(modsYml,
+                "# Mods Rust de DrakesPurpur: bibliotecas en mods/ (ver /mods).\n"
+                    + "# Gestionado por el lanzador segun el modo elegido en drakes-data/launcher.yml.\n"
+                    + "enabled: " + rustEnabled + "\n",
+                StandardCharsets.UTF_8);
+            if (modsYmlNew) {
+                created.add(baseDir.relativize(modsYml).toString());
+            }
         }
 
-        Path eula = baseDir.resolve("eula.txt");
+        Path eula = serverDir.resolve("eula.txt");
         if (!Files.exists(eula)) {
             Files.writeString(eula,
                 "# By changing the setting below to TRUE you are indicating your agreement to our EULA (https://aka.ms/MinecraftEULA).\n"
                     + "eula=false\n",
                 StandardCharsets.UTF_8);
-            created.add("eula.txt");
+            created.add(baseDir.relativize(eula).toString());
         }
 
-        Path props = baseDir.resolve("server.properties");
+        Path props = serverDir.resolve("server.properties");
         if (!Files.exists(props)) {
             String motd = "DrakesPurpur [" + cfg.mode().title() + " - MC " + cfg.version().mcVersion() + "]";
             Files.writeString(props,
@@ -72,27 +93,24 @@ public final class WorkspaceProvisioner {
                     + "online-mode=true\n"
                     + "level-name=world\n",
                 StandardCharsets.UTF_8);
-            created.add("server.properties");
+            created.add(baseDir.relativize(props).toString());
         }
 
-        Path engineDir = null;
-        if (plan.level() != CompatibilityMatrix.SupportLevel.NATIVE_PURPUR) {
-            engineDir = drakesData.resolve("engines").resolve(plan.engine().key() + "-" + cfg.version().mcVersion());
-            ensureDir(engineDir, baseDir, created);
-            Path readme = engineDir.resolve("README.txt");
+        if (external) {
+            Path readme = serverDir.resolve("README.txt");
             if (!Files.exists(readme)) {
                 Files.writeString(readme,
                     "Perfil de motor externo: " + plan.summary() + "\n"
                         + "Version MC: " + cfg.version().mcVersion() + "\n"
                         + "Java requerido: Java " + plan.requiredJavaMajor() + "\n"
-                        + "Directorio raiz del servidor (mods/, plugins/, world/): " + baseDir.toAbsolutePath() + "\n"
+                        + "Esta carpeta es la raiz de este servidor: aqui van sus mods/, plugins/, config/ y world/.\n"
                         + (plan.warningOrReason().isEmpty() ? "" : "Nota: " + plan.warningOrReason() + "\n"),
                     StandardCharsets.UTF_8);
                 created.add(baseDir.relativize(readme).toString());
             }
         }
 
-        return new ProvisionResult(created, engineDir);
+        return new ProvisionResult(created, newProfile);
     }
 
     private static void ensureDir(Path dir, Path baseDir, List<String> created) throws IOException {

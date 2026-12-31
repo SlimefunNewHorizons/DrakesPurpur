@@ -2,17 +2,23 @@
 package org.purpurmc.purpur.mods.contraption;
 
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
+import org.purpurmc.purpur.mods.Deployers;
+import org.purpurmc.purpur.mods.ModWorld;
 import org.purpurmc.purpur.mods.RustBlock;
 import org.purpurmc.purpur.mods.RustBlockEntity;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
@@ -58,10 +64,10 @@ import net.minecraft.world.phys.shapes.CollisionContext;
  * {@code BlockBreakingKineticBlockEntity}) y montados en una contrapción ({@code DrillMovementBehaviour},
  * {@code SawMovementBehaviour}, {@code BlockBreakingMovementBehaviour}), y la cosechadora y el arado, solo montados
  * ({@code HarvesterMovementBehaviour}, {@code PloughMovementBehaviour}; fijos no giran, así que {@link #tickFixed} y
- * {@link #touchFixed} no hacen nada).
+ * {@link #touchFixed} no hacen nada). El desplegador, montado ({@code DeployerMovementBehaviour}); fijo lo maneja el mod.
  */
 public final class Actors {
-    /** Bloque -> qué hace montado ({@code "drill"}, {@code "saw"}, {@code "harvester"}, {@code "plough"}); cada host lo llena al registrar, con {@code rules.actors()}. */
+    /** Bloque -> qué hace montado ({@code "drill"}, {@code "saw"}, {@code "harvester"}, {@code "plough"}, {@code "deployer"}); cada host lo llena al registrar, con {@code rules.actors()}. */
     public static final Map<Block, String> KINDS = new HashMap<>();
     /** {@code CreateDamageSources.drill} y {@code saw}: los tipos de daño los trae el data pack del mod. */
     private static final ResourceKey<DamageType> DRILL =
@@ -78,6 +84,12 @@ public final class Actors {
     private static final Map<RustBlockEntity, Breaking> FIXED = new WeakHashMap<>();
 
     private Actors() {}
+
+    /** Actores que también trabajan fijos en el host. El desplegador no: fijo lo maneja el mod. */
+    public static boolean fixed(Block block) {
+        String kind = KINDS.get(block);
+        return kind != null && !"deployer".equals(kind);
+    }
 
     /** Un bloque a medio romper; {@code id} negativo y único, para las grietas ({@code breakerId}). */
     private static final class Breaking {
@@ -118,6 +130,40 @@ public final class Actors {
     /** Daño del montado, con {@code m} bloques por tick. */
     static float mountedDamage(double m) {
         return (float) Mth.clamp(6 * Math.pow(m, 0.4) + 1, 2, 10);
+    }
+
+    /** El actor está sobre el eje de un rodamiento o molino que mira a {@code dir} y apunta a lo largo de él. */
+    public static boolean onAxis(String kind, String dir, BlockPos rel, Direction facing) {
+        if (!"bearing".equals(kind) && !"windmill".equals(kind)) {
+            return false;
+        }
+        Direction.Axis axis = Direction.byName(dir).getAxis();
+        return facing.getAxis() == axis && rel.distManhattan(BlockPos.ZERO) == Math.abs(rel.get(axis));
+    }
+
+    /**
+     * Cuánto sale la mano del desplegador montado, en bloques ({@code DeployerRenderer.renderInContraption}): medio cuando la
+     * punta pasa por el centro de un bloque, nada en el borde. {@code tip} y {@code next}: la punta en este tick y el próximo.
+     */
+    public static float slide(Vec3 tip, Vec3 next, float partial) {
+        Vec3 centre = Vec3.atCenterOf(BlockPos.containing(tip));
+        return .5f - (float) Mth.clamp(Mth.lerp(partial, tip.distanceTo(centre), next.distanceTo(centre)), 0, 1);
+    }
+
+    /** Lo mismo, frenado o sobre el eje de giro: un vaivén entre 0 y medio bloque. */
+    public static float swing(double ticks) {
+        return (float) Math.sin(ticks * .5) * .25f + .25f;
+    }
+
+    /** La copia del cliente de un desplegador lleva los modelos de cuando viaja ({@code HostInfo.deployer.parts}). */
+    static void mountedParts(CompoundTag update) {
+        JsonObject info = deployerInfo(update);
+        if (info == null || !info.has("parts")) {
+            return;
+        }
+        JsonObject models = new JsonObject();
+        info.getAsJsonArray("parts").forEach(p -> models.add(String.valueOf(models.size()), p));
+        update.putString("drakes_part_models", models.toString());
     }
 
     /** Va para atrás ({@code VecHelper.isVecPointingTowards} hacia {@code -facing}): no rompe ni lastima. */
@@ -236,23 +282,32 @@ public final class Actors {
 
     // ------------------------------------------------------------------ montado
 
-    /** Actores de cada controlador armado, por mundo; se rehacen si cambia la versión de la estructura. */
+    /**
+     * Actores de cada controlador armado, por mundo; se rehacen si la estructura es otra: se armó de nuevo o su chunk se
+     * descargó y volvió. Escriben en sus entradas, y en las de una copia vieja la mano se perdería.
+     */
     private static final Map<ServerLevel, Map<BlockPos, Mounted>> MOUNTED = new HashMap<>();
 
-    private record Mounted(int version, List<Actor> actors) {}
+    private record Mounted(CompoundTag structure, List<Actor> actors) {}
 
     /** Un actor de la estructura ({@code MovementContext}): {@code rel} desde el origen, su frente sin girar y su tipo. */
     private static final class Actor {
         final BlockPos rel;
         final Direction facing;
         final String kind;
+        /** Su entrada en la estructura: ahí ({@code drakes_host_info}) vive la mano del desplegador mientras viaja. */
+        final CompoundTag entry;
         final int id = -NEXT_ID.incrementAndGet();
         Vec3 position;
         Vec3 motion = Vec3.ZERO;
         Vec3 relMotion = Vec3.ZERO;
         /** El frente girado por la pose de este tick. */
         Vec3 front = Vec3.ZERO;
+        /** El sur girado por la pose: hacia dónde mira el desplegador cuando apunta arriba o abajo. */
+        Vec3 south = Vec3.ZERO;
         boolean first = true;
+        /** Cambió la estructura (un contenedor o la mano): hay que guardar el controlador. */
+        boolean changed;
         boolean stall;
         BlockPos breaking;
         int progress;
@@ -260,11 +315,20 @@ public final class Actors {
         /** Después de romper un bloque que cae: ticks frenado hasta visitar {@code lastPos} otra vez. */
         BlockPos lastPos;
         int waiting;
+        /** Sobre el eje de giro: ticks hasta la próxima visita ({@code StationaryTimer}) y el ángulo del tick anterior. */
+        int clock;
+        float angle;
 
-        Actor(BlockPos rel, Direction facing, String kind) {
+        Actor(BlockPos rel, Direction facing, String kind, CompoundTag entry) {
             this.rel = rel;
             this.facing = facing;
             this.kind = kind;
+            this.entry = entry;
+        }
+
+        /** Con qué clave guarda {@link Deployers} lo que este desplegador tiene a medio romper. */
+        String key() {
+            return "actor" + id;
         }
     }
 
@@ -286,7 +350,7 @@ public final class Actors {
 
     private static Mounted mounted(ServerLevel level, BlockPos controller, ContraptionState s) {
         Mounted m = MOUNTED.getOrDefault(level, Map.of()).get(controller);
-        if (m != null && m.version() == s.version) {
+        if (m != null && m.structure() == s.structure) {
             return m;
         }
         forget(level, controller);
@@ -300,13 +364,14 @@ public final class Actors {
                 CompoundTag entry = blocks.getCompoundOrEmpty(i);
                 BlockState st = palette.get(entry.getIntOr("state", 0));
                 String kind = KINDS.get(st.getBlock());
-                if (kind != null) {
+                // Un desplegador sin sus datos (armado con una versión anterior) viaja quieto.
+                if (kind != null && (!"deployer".equals(kind) || deployerInfo(entry.getCompound("nbt").orElse(null)) != null)) {
                     int[] p = entry.getIntArray("pos").orElseThrow();
-                    actors.add(new Actor(new BlockPos(p[0], p[1], p[2]), st.getValue(RustBlock.FACING), kind));
+                    actors.add(new Actor(new BlockPos(p[0], p[1], p[2]), st.getValue(RustBlock.FACING), kind, entry));
                 }
             }
         }
-        m = new Mounted(s.version, actors);
+        m = new Mounted(s.structure, actors);
         MOUNTED.computeIfAbsent(level, k -> new HashMap<>()).put(controller.immutable(), m);
         return m;
     }
@@ -322,16 +387,17 @@ public final class Actors {
             return;
         }
         long now = level.getGameTime();
+        float angle = s.pose(now)[1];
         ContraptionPose pose = ContraptionPose.of(s, s.pose(now));
         BlockPos origin = BlockPos.of(s.origin);
         boolean stalled = false;
         for (Actor a : m.actors()) {
             Vec3 centre = Vec3.atCenterOf(origin.offset(a.rel));
             Vec3 ahead = new Vec3(a.facing.getStepX(), a.facing.getStepY(), a.facing.getStepZ());
-            // getActiveAreaOffset: .65 el taladro y la sierra, .45 la cosechadora y el arado.
-            boolean attached = "harvester".equals(a.kind) || "plough".equals(a.kind);
-            Vec3 tip = pose.toWorld(centre.add(ahead.scale(attached ? .45 : .65)));
+            boolean deployer = "deployer".equals(a.kind);
+            Vec3 tip = pose.toWorld(centre.add(ahead.scale(reach(a.kind))));
             a.front = pose.toWorld(centre.add(ahead)).subtract(pose.toWorld(centre));
+            a.south = pose.toWorld(centre.add(0, 0, 1)).subtract(pose.toWorld(centre));
             BlockPos grid = BlockPos.containing(tip);
             boolean visit = false;
             // Frenado, el movimiento queda el del último tick que se movió (los golpes lo usan).
@@ -339,16 +405,32 @@ public final class Actors {
                 a.motion = tip.subtract(a.position);
                 a.relMotion = pose.toLocal(tip).subtract(pose.toLocal(a.position));
                 visit = !BlockPos.containing(a.position).equals(grid) || a.first && !a.relMotion.equals(Vec3.ZERO);
+                if (onAxis(s.kind, s.dir, a.rel, a.facing)) {
+                    // ControlledContraptionEntity.shouldActorTrigger: la punta no cambia de lugar; visita con un reloj.
+                    a.motion = a.relMotion = Direction.byName(s.dir).getUnitVec3().scale(Mth.wrapDegrees(angle - a.angle) / 360);
+                    visit = a.clock == 0;
+                    a.clock = visit ? 20 : a.clock - 1;
+                }
             }
+            a.angle = angle;
             a.position = tip;
-            if (backwards(a.relMotion, a.facing)) {
+            // El desplegador trabaja también para atrás y de costado (no redefine `isActive`).
+            if (!deployer && backwards(a.relMotion, a.facing)) {
                 continue;
             }
             if (visit) {
                 visit(level, s, a, grid);
                 a.first = false;
             }
-            tickBreaker(level, s, a);
+            if (!deployer) {
+                tickBreaker(level, s, a);
+            } else if (a.stall && ++a.wait > 20) { // el tick de la visita también cuenta
+                deploy(level, s, a, grid);
+            }
+            if (a.changed) {
+                a.changed = false;
+                be.setChanged();
+            }
             stalled |= a.stall;
         }
         if (stalled == s.stalled) {
@@ -379,6 +461,10 @@ public final class Actors {
      * después, ara lo que toca su rayo (antes de que se rompa nada).
      */
     private static void visit(ServerLevel level, ContraptionState s, Actor a, BlockPos pos) {
+        if ("deployer".equals(a.kind)) {
+            deploy(level, s, a, pos);
+            return;
+        }
         BlockState state = level.getBlockState(pos);
         if ("harvester".equals(a.kind)) {
             harvest(level, s, a, pos, state);
@@ -398,6 +484,77 @@ public final class Actors {
         if ("plough".equals(a.kind)) {
             till(level, pos);
         }
+    }
+
+    /** {@code getActiveAreaOffset}: a cuántos bloques de su centro está la punta. */
+    public static double reach(String kind) {
+        return switch (kind) {
+            case "deployer" -> 2;
+            case "harvester", "plough" -> .45;
+            default -> .65;
+        };
+    }
+
+    /** Lo que create-rs contó del desplegador de ese NBT ({@code HostInfo.deployer}), con la mano al día; null si no lo es. */
+    static JsonObject deployerInfo(CompoundTag nbt) {
+        return nbt == null ? null : nbt.getString("drakes_host_info")
+            .map(i -> JsonParser.parseString(i).getAsJsonObject().getAsJsonObject("deployer")).orElse(null);
+    }
+
+    /**
+     * {@code yawFromVector} y {@code pitchFromVector − 90} de {@code DeployerMovementBehaviour}: hacia dónde mira el jugador
+     * falso. Casi vertical, el yaw sale de {@code south} (el sur girado por la estructura).
+     */
+    static float[] look(Vec3 front, Vec3 south) {
+        float pitch = (float) Math.toDegrees(Math.acos(Mth.clamp(front.y, -1, 1))) - 90;
+        Vec3 flat = Math.abs(pitch) > 89 ? south : front;
+        return new float[] {(float) Math.toDegrees(1.5 * Math.PI + Math.atan2(flat.z, flat.x)), pitch};
+    }
+
+    /**
+     * {@code DeployerMovementBehaviour.visitNewPosition}: con la mano vacía toma un ítem de la estructura, usa o golpea como
+     * el fijo y guarda lo que sobra. En modo usar no toca los bloques del mod: el jugador falso lleva el nombre del dueño y
+     * create-rs le cobraría o le daría los ítems a él. Con el bloque a medio romper frena, y {@link #tick} repite el golpe.
+     */
+    private static void deploy(ServerLevel level, ContraptionState s, Actor a, BlockPos pos) {
+        if (!level.isLoaded(pos)) {
+            return;
+        }
+        var ra = level.registryAccess();
+        CompoundTag nbt = a.entry.getCompound("nbt").orElseThrow();
+        JsonObject host = JsonParser.parseString(nbt.getStringOr("drakes_host_info", "{}")).getAsJsonObject();
+        JsonObject info = host.getAsJsonObject("deployer");
+        boolean punch = info.get("punch").getAsBoolean();
+        String filter = info.has("filter") && !info.get("filter").isJsonNull() ? info.get("filter").getAsString() : null;
+        Predicate<ItemStack> wanted = i -> filter == null || filter.equals(BuiltInRegistries.ITEM.getKey(i.getItem()).toString());
+        ItemStack hand = ModWorld.readStack(info.has("held") && !info.get("held").isJsonNull() ? info.getAsJsonObject("held") : null, ra);
+        if (hand.isEmpty()) {
+            hand = take(level, s, a, wanted);
+        }
+        if (punch || !(level.getBlockState(pos).getBlock() instanceof RustBlock) && Deployers.activates(level, pos, hand)) {
+            // El rayo va siempre hacia el frente; Create, mirando arriba o abajo, lo saca de costado por error.
+            Vec3 half = a.front.scale(.5 - 1 / 64.);
+            float[] look = look(a.front, a.south);
+            JsonObject r = Deployers.deploy(level, pos, Direction.getApproximateNearest(a.front), hand, punch, a.position.subtract(half),
+                a.position.add(half), look[0], look[1], Deployers.player(level, info.get("owner").getAsString()), a.key());
+            hand = ModWorld.readStack(r.getAsJsonObject("held"), ra);
+            r.getAsJsonArray("extra").forEach(e -> collect(level, s, a, ModWorld.readStack(e.getAsJsonObject(), ra)));
+        }
+        if (!hand.isEmpty() && !wanted.test(hand)) {
+            collect(level, s, a, hand);
+            hand = ItemStack.EMPTY;
+        }
+        a.wait = 0;
+        a.stall = !hand.isEmpty() && Deployers.breaking(a.key());
+        if (!a.stall) {
+            Deployers.forget(level, a.key());
+        }
+        info.remove("held");
+        if (!hand.isEmpty()) {
+            info.add("held", ModWorld.stackJson(hand, ra));
+        }
+        nbt.putString("drakes_host_info", host.toString());
+        a.changed = true;
     }
 
     /** {@code HarvesterMovementBehaviour.visitNewPosition}: corta lo maduro; el botín, con una semilla menos, va a la estructura. */
@@ -526,7 +683,7 @@ public final class Actors {
 
     /** {@code collectOrDropItem}: a los contenedores de la estructura, o cae en la punta. */
     private static void collect(ServerLevel level, ContraptionState s, Actor a, ItemStack stack) {
-        ItemStack rest = store(level, s, stack);
+        ItemStack rest = store(level, s, a, stack);
         if (rest.isEmpty()) {
             return;
         }
@@ -537,7 +694,7 @@ public final class Actors {
 
     /** {@code dropItemFromCutTree}: a los contenedores de la estructura, o cae en el centro del bloque talado. */
     private static void fell(ServerLevel level, ContraptionState s, Actor a, BlockPos pos, ItemStack stack) {
-        ItemStack rest = store(level, s, stack);
+        ItemStack rest = store(level, s, a, stack);
         if (rest.isEmpty()) {
             return;
         }
@@ -547,13 +704,39 @@ public final class Actors {
         level.addFreshEntity(item);
     }
 
-    /** Mete {@code stack} en los contenedores de la estructura como una tolva y guarda su NBT; devuelve lo que no entró. */
-    private static ItemStack store(ServerLevel level, ContraptionState s, ItemStack stack) {
+    /** Mete {@code stack} en los contenedores de la estructura como una tolva; devuelve lo que no entró. */
+    private static ItemStack store(ServerLevel level, ContraptionState s, Actor a, ItemStack stack) {
+        ItemStack[] rest = {stack};
+        containers(level, s, a, () -> rest[0].isEmpty(), c -> {
+            int before = rest[0].getCount();
+            rest[0] = HopperBlockEntity.addItem(null, c, rest[0], null);
+            return rest[0].getCount() != before;
+        });
+        return rest[0];
+    }
+
+    /** Saca de los contenedores de la estructura un ítem de los que sirven; vacío si no hay. */
+    private static ItemStack take(ServerLevel level, ContraptionState s, Actor a, Predicate<ItemStack> wanted) {
+        ItemStack[] got = {ItemStack.EMPTY};
+        containers(level, s, a, () -> !got[0].isEmpty(), c -> {
+            for (int i = 0; i < c.getContainerSize(); i++) {
+                if (!c.getItem(i).isEmpty() && wanted.test(c.getItem(i))) {
+                    got[0] = c.removeItem(i, 1);
+                    return true;
+                }
+            }
+            return false;
+        });
+        return got[0];
+    }
+
+    /** Pasa por los contenedores de la estructura hasta {@code done}; guarda el NBT de los que {@code use} dice que cambió. */
+    private static void containers(ServerLevel level, ContraptionState s, Actor a, BooleanSupplier done, Predicate<Container> use) {
         var lookup = level.registryAccess().lookupOrThrow(Registries.BLOCK);
         ListTag palette = s.structure.getListOrEmpty("palette");
         ListTag blocks = s.structure.getListOrEmpty("blocks");
         BlockPos origin = BlockPos.of(s.origin);
-        for (int i = 0; i < blocks.size() && !stack.isEmpty(); i++) {
+        for (int i = 0; i < blocks.size() && !done.getAsBoolean(); i++) {
             CompoundTag entry = blocks.getCompoundOrEmpty(i);
             CompoundTag nbt = entry.getCompound("nbt").orElse(null);
             if (nbt == null) {
@@ -565,13 +748,11 @@ public final class Actors {
             if (!(be instanceof Container c)) {
                 continue;
             }
-            int before = stack.getCount();
-            stack = HopperBlockEntity.addItem(null, c, stack, null);
-            if (stack.getCount() != before) {
+            if (use.test(c)) {
                 entry.put("nbt", be.saveWithFullMetadata(level.registryAccess()));
+                a.changed = true;
             }
         }
-        return stack;
     }
 
     /** {@code ContraptionCollider}: la celda de un actor no choca con lo que puede romper (la cosechadora: cosechar). */
@@ -588,8 +769,14 @@ public final class Actors {
         return false;
     }
 
-    /** {@code isCollidingWithWorld}: un actor de ese tipo no choca con lo que puede romper (la cosechadora: cosechar). */
+    /**
+     * {@code isCollidingWithWorld}: un actor de ese tipo no choca con lo que puede romper (la cosechadora: cosechar). El
+     * desplegador choca como cualquier bloque: Create no lo exceptúa.
+     */
     static boolean clears(ServerLevel level, String kind, BlockPos at) {
+        if ("deployer".equals(kind)) {
+            return false;
+        }
         BlockState st = level.getBlockState(at);
         return "harvester".equals(kind) ? Harvester.harvestable(level, at, st) : canBreak(level, at, st, kind);
     }
@@ -603,6 +790,7 @@ public final class Actors {
                 if (a.breaking != null) {
                     level.destroyBlockProgress(a.id, a.breaking, -1);
                 }
+                Deployers.forget(level, a.key());
             }
         }
         if (byPos != null && byPos.isEmpty()) {

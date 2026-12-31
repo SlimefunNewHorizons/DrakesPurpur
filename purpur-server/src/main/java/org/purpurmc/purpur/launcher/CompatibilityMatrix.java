@@ -173,11 +173,11 @@ public final class CompatibilityMatrix {
                     unsupported("NeoForge no existe para Minecraft " + v.mcVersion() + ".");
             };
             case FABRIC -> switch (v) {
-                case V1_20_1, V1_21_1 ->
+                case V1_21_1 ->
                     new SupportPlan(SupportLevel.MANAGED_DOWNLOAD, EngineKind.ARCLIGHT, v.requiredJavaMajor(),
                         true, true, false,
                         "Arclight (Fabric + Bukkit/Spigot/Paper plugins) para " + v.mcVersion(), "");
-                case V1_18_2, V1_19_2, V26_1_2, V26_2_NATIVE, V26_4 ->
+                case V1_18_2, V1_19_2, V1_20_1, V26_1_2, V26_2_NATIVE, V26_4 ->
                     new SupportPlan(SupportLevel.MANUAL_JAR_ONLY, EngineKind.CUSTOM_JAR, v.requiredJavaMajor(),
                         true, true, false,
                         "Fabric + Plugins en " + v.mcVersion() + " requiere Cardboard/Banner/Arclight manual (custom-server-jar)",

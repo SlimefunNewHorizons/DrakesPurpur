@@ -170,6 +170,7 @@ public final class ModCompatibilityAnalyzer {
         Path reportPath = baseDir.resolve("drakes-data").resolve("mod-compatibility-report.txt");
         List<ModDescriptor> mods = new ArrayList<>();
         List<Finding> findings = new ArrayList<>();
+        Set<ModLoader> allowedLoaders = allowedLoaders(cfg, plan);
 
         if (Files.isDirectory(modsDir)) {
             try (Stream<Path> stream = Files.list(modsDir)) {
@@ -177,7 +178,7 @@ public final class ModCompatibilityAnalyzer {
                 for (Path p : files) {
                     String fn = p.getFileName().toString().toLowerCase(Locale.ROOT);
                     if (fn.endsWith(".jar") || fn.endsWith(".dll") || fn.endsWith(".so") || fn.endsWith(".dylib")) {
-                        ModDescriptor desc = inspectFile(p);
+                        ModDescriptor desc = inspectFile(p, allowedLoaders);
                         if (desc != null) {
                             mods.add(desc);
                         } else {
@@ -231,7 +232,6 @@ public final class ModCompatibilityAnalyzer {
         }
 
         // 2. Verificar cargador permitido, version MC, client-only y mods irreconciliables
-        Set<ModLoader> allowedLoaders = allowedLoaders(cfg, plan);
         List<ModDescriptor> remainingAfterQuarantine = new ArrayList<>();
         for (ModDescriptor m : activeMods) {
             if (!allowedLoaders.contains(m.loader())) {
@@ -242,7 +242,7 @@ public final class ModCompatibilityAnalyzer {
             }
 
             if (!m.mcVersionConstraint().isEmpty() && !matchesMcVersion(m.mcVersionConstraint(), cfg.version().mcVersion())) {
-                findings.add(new Finding(Severity.CRITICAL, m.fileName(), "", "MC_VERSION_MISMATCH",
+                findings.add(new Finding(metadataSeverity(cfg, m), m.fileName(), "", "MC_VERSION_MISMATCH",
                     "El mod '" + m.modId() + "' requiere Minecraft '" + m.mcVersionConstraint()
                         + "', incompatible con " + cfg.version().mcVersion() + ".",
                     "Descarga la version del mod para Minecraft " + cfg.version().mcVersion() + "."));
@@ -302,7 +302,7 @@ public final class ModCompatibilityAnalyzer {
                 String conflictRange = ce.getValue();
                 if (presentIds.contains(cLow)) {
                     ModDescriptor other = byId.get(cLow).get(0);
-                    if (isVersionInConflictRange(other.version(), conflictRange)) {
+                    if (isVersionInRange(other.version(), conflictRange)) {
                         findings.add(new Finding(Severity.CRITICAL, m.fileName(), other.fileName(), "EXPLICIT_CONFLICT",
                             "'" + m.modId() + "' declara incompatibilidad/break explicito con '" + other.modId()
                                 + "' (rango " + (conflictRange == null || conflictRange.isBlank() ? "*" : conflictRange)
@@ -333,16 +333,22 @@ public final class ModCompatibilityAnalyzer {
                 satisfied.add("sinytra-connector");
             }
         }
+        Set<String> loaderIds = loaderDependencyIds(cfg, plan, allowedLoaders);
         for (ModDescriptor m : remainingAfterQuarantine) {
             for (var dep : m.requiredDeps().entrySet()) {
                 String depId = dep.getKey().toLowerCase(Locale.ROOT);
+                if (loaderIds.contains(depId) && !isVersionInRange(cfg.loaderVersion(), dep.getValue())) {
+                    findings.add(new Finding(metadataSeverity(cfg, m), m.fileName(), depId, "LOADER_VERSION_MISMATCH",
+                        "'" + m.modId() + "' requiere " + dep.getKey() + " " + dep.getValue() + " y esta instalado " + cfg.loaderVersion() + ".",
+                        "Cambia loader-version en drakes-data/launcher.yml (vacio = la ultima) o usa otra version del mod."));
+                }
                 if (depId.startsWith("fabric-")) {
                     if (satisfied.contains("fabric-api") || satisfied.contains("forgified_fabric_api")) {
                         continue;
                     }
                 }
                 if (!satisfied.contains(depId)) {
-                    findings.add(new Finding(Severity.CRITICAL, m.fileName(), depId, "MISSING_DEPENDENCY",
+                    findings.add(new Finding(metadataSeverity(cfg, m), m.fileName(), depId, "MISSING_DEPENDENCY",
                         "'" + m.modId() + "' requiere el mod obligatorio '" + dep.getKey() + "' (" + dep.getValue() + ") que no esta en mods/.",
                         "Instala '" + dep.getKey() + "' en mods/ o retira " + m.fileName() + "."));
                 }
@@ -404,6 +410,19 @@ public final class ModCompatibilityAnalyzer {
         return report;
     }
 
+    /** Forge 1.12.2 no valida mcmod.info y muchos mods lo dejan mal escrito: ahi solo se avisa. */
+    private static Severity metadataSeverity(LauncherConfig cfg, ModDescriptor m) {
+        return cfg.version() == GameVersion.V1_12_2 && m.loader() == ModLoader.FORGE ? Severity.WARNING : Severity.CRITICAL;
+    }
+
+    /** Ids con los que un mod declara la version del cargador; vacio si no se conoce la instalada. */
+    private static Set<String> loaderDependencyIds(LauncherConfig cfg, CompatibilityMatrix.SupportPlan plan, Set<ModLoader> allowed) {
+        // La version de Arclight no dice que Forge/Fabric lleva dentro
+        if (cfg.loaderVersion().isBlank() || plan.engine() == CompatibilityMatrix.EngineKind.ARCLIGHT) return Set.of();
+        boolean fabricOnly = allowed.equals(Set.of(ModLoader.FABRIC));
+        return fabricOnly ? Set.of("fabricloader", "fabric-loader") : Set.of("forge", "neoforge");
+    }
+
     private static Set<ModLoader> allowedLoaders(LauncherConfig cfg, CompatibilityMatrix.SupportPlan plan) {
         Set<ModLoader> s = new LinkedHashSet<>();
         if (plan.usesConnector()) {
@@ -414,7 +433,11 @@ public final class ModCompatibilityAnalyzer {
         switch (cfg.mode()) {
             case RUST_MODS -> s.add(ModLoader.RUST);
             case FORGE -> s.add(ModLoader.FORGE);
-            case NEOFORGE -> s.add(ModLoader.NEOFORGE);
+            case NEOFORGE -> {
+                s.add(ModLoader.NEOFORGE);
+                // NeoForge 1.20.1 aun usa mods.toml y carga mods de Forge
+                if (cfg.version() == GameVersion.V1_20_1) s.add(ModLoader.FORGE);
+            }
             case FABRIC -> s.add(ModLoader.FABRIC);
             case MODS_AND_PLUGINS -> s.add(cfg.primaryLoader());
             default -> { }
@@ -454,7 +477,8 @@ public final class ModCompatibilityAnalyzer {
 
     // ---- Inspeccion real de archivos JAR y nativos -----------------------------------------
 
-    public static ModDescriptor inspectFile(Path file) {
+    /** Un JAR universal trae metadatos de varios cargadores: se leen los de uno de {@code active} si los tiene. */
+    public static ModDescriptor inspectFile(Path file, Set<ModLoader> active) {
         String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
         if (name.endsWith(".dll") || name.endsWith(".so") || name.endsWith(".dylib")) {
             String base = file.getFileName().toString().replaceFirst("\\.(dll|so|dylib)$", "");
@@ -470,13 +494,16 @@ public final class ModCompatibilityAnalyzer {
             ZipEntry fabricJson = zip.getEntry("fabric.mod.json");
             ZipEntry mcmodInfo = zip.getEntry("mcmod.info");
 
-            if (neoToml != null) {
+            boolean anyActive = (neoToml != null && active.contains(ModLoader.NEOFORGE))
+                || (forgeToml != null && active.contains(ModLoader.FORGE))
+                || (fabricJson != null && active.contains(ModLoader.FABRIC));
+            if (neoToml != null && (!anyActive || active.contains(ModLoader.NEOFORGE))) {
                 return parseTomlMod(file, zip, neoToml, ModLoader.NEOFORGE);
             }
-            if (forgeToml != null) {
+            if (forgeToml != null && (!anyActive || active.contains(ModLoader.FORGE))) {
                 return parseTomlMod(file, zip, forgeToml, ModLoader.FORGE);
             }
-            if (fabricJson != null) {
+            if (fabricJson != null && (!anyActive || active.contains(ModLoader.FABRIC))) {
                 return parseFabricMod(file, zip, fabricJson);
             }
             if (mcmodInfo != null) {
@@ -658,10 +685,13 @@ public final class ModCompatibilityAnalyzer {
         String name = str(first, "name", id);
         String ver = resolveModVersion(str(first, "version", "?"), zip, file);
         String mc = str(first, "mcversion", "");
+        if (mc.contains("${")) mc = ""; // plantilla sin rellenar al compilar el mod
         Map<String, String> reqDeps = new LinkedHashMap<>();
         if (first.has("requiredMods") && first.get("requiredMods").isJsonArray()) {
             for (JsonElement d : first.getAsJsonArray("requiredMods")) {
-                if (d.isJsonPrimitive()) reqDeps.put(d.getAsString(), "*");
+                if (!d.isJsonPrimitive()) continue;
+                String[] idAndRange = d.getAsString().split("@", 2); // "Forge@[14.23.5.2768,)"
+                reqDeps.put(idAndRange[0], idAndRange.length > 1 ? idAndRange[1] : "*");
             }
         }
         Set<String> mixinConfigs = readManifestMixins(zip);
@@ -920,14 +950,14 @@ public final class ModCompatibilityAnalyzer {
         return false;
     }
 
-    public static boolean isVersionInConflictRange(String installedVersion, String conflictRange) {
-        if (conflictRange == null || conflictRange.isBlank() || "*".equals(conflictRange.trim())) {
+    public static boolean isVersionInRange(String installedVersion, String range) {
+        if (range == null || range.isBlank() || "*".equals(range.trim())) {
             return true;
         }
         if (installedVersion == null || installedVersion.isBlank() || "?".equals(installedVersion.trim())) {
             return true;
         }
-        String r = conflictRange.trim();
+        String r = range.trim();
         String normInstalled = stripMcPrefix(installedVersion.trim());
         if ((r.startsWith("[") || r.startsWith("(")) && (r.endsWith("]") || r.endsWith(")"))) {
             return matchesMavenModRange(r, normInstalled);
@@ -1009,12 +1039,12 @@ public final class ModCompatibilityAnalyzer {
             } else if (token.startsWith("~")) {
                 String base = token.substring(1);
                 int[] b = parseParts(base);
-                int[] hi = new int[] {b[0], b[1] + 1, 0};
+                int[] hi = new int[] {b[0], b[1] + 1, 0, 0};
                 if (compareParts(parseParts(targetMc), b) < 0 || compareParts(parseParts(targetMc), hi) >= 0) return false;
             } else if (token.startsWith("^")) {
                 String base = token.substring(1);
                 int[] b = parseParts(base);
-                int[] hi = new int[] {b[0] + 1, 0, 0};
+                int[] hi = new int[] {b[0] + 1, 0, 0, 0};
                 if (compareParts(parseParts(targetMc), b) < 0 || compareParts(parseParts(targetMc), hi) >= 0) return false;
             } else if (token.startsWith("=")) {
                 if (compareVersions(targetMc, token.substring(1)) != 0) return false;
@@ -1032,8 +1062,8 @@ public final class ModCompatibilityAnalyzer {
     private static int[] parseParts(String v) {
         String clean = v.split("[-+]")[0];
         String[] s = clean.split("\\.");
-        int[] out = new int[3];
-        for (int i = 0; i < Math.min(3, s.length); i++) {
+        int[] out = new int[4]; // NeoForge 26.x y Forge 1.12.2 usan 4 numeros
+        for (int i = 0; i < Math.min(4, s.length); i++) {
             String seg = s[i];
             boolean trailingHighQualifier = seg.matches("\\d+[a-zA-Z]+");
             String digits = seg.replaceAll("[^0-9]", "");
@@ -1044,7 +1074,7 @@ public final class ModCompatibilityAnalyzer {
             } catch (NumberFormatException ignored) {
             }
             // Ej. "1.21z" en rangos Maven [1.21,1.21z) significa cualquier patch 1.21.*
-            if (trailingHighQualifier && i + 1 < 3) {
+            if (trailingHighQualifier && i + 1 < 4) {
                 out[i + 1] = Integer.MAX_VALUE;
             }
         }
@@ -1052,7 +1082,7 @@ public final class ModCompatibilityAnalyzer {
     }
 
     private static int compareParts(int[] a, int[] b) {
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 4; i++) {
             if (a[i] != b[i]) return Integer.compare(a[i], b[i]);
         }
         return 0;

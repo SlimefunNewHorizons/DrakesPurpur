@@ -327,8 +327,13 @@ public final class ContraptionHost {
         return new Lifter.ModHooks() {
             @Override
             public void placing(BlockPos target, CompoundTag nbt) {
-                if (nbt != null) nbt.putString("drakes_moved", moved.toString());
-                out.loading(level, target, data(nbt), moved);
+                JsonObject here = moved, deployer = Actors.deployerInfo(nbt);
+                if (deployer != null) { // vuelve con la mano que le quedó
+                    here = moved.deepCopy();
+                    here.add("deployer", deployer);
+                }
+                if (nbt != null) nbt.putString("drakes_moved", here.toString());
+                out.loading(level, target, data(nbt), here);
             }
 
             @Override
@@ -337,6 +342,8 @@ public final class ContraptionHost {
                 JsonObject e = out.event("broken", level, at);
                 String d = data(nbt);
                 if (d != null) e.addProperty("data", d);
+                JsonObject deployer = Actors.deployerInfo(nbt);
+                if (deployer != null) e.add("deployer", deployer);
                 out.queue(modId, e);
             }
         };
@@ -449,10 +456,12 @@ public final class ContraptionHost {
 
     /**
      * Las máquinas del mod van quietas en la estructura (create-rs no las hace trabajar mientras viaja): sin giro
-     * ({@code drakes_rpm}) ni ítems que avanzan ({@code speed} de {@code drakes_transported}).
+     * ({@code drakes_rpm}) ni ítems que avanzan ({@code speed} de {@code drakes_transported}). El desplegador, con sus piezas
+     * de montado.
      */
     static void still(CompoundTag update) {
         if (update.contains("drakes_rpm")) update.putFloat("drakes_rpm", 0f);
+        Actors.mountedParts(update);
         update.getString("drakes_transported").ifPresent(t -> {
             JsonObject o = com.google.gson.JsonParser.parseString(t).getAsJsonObject();
             o.addProperty("speed", 0f);

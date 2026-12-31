@@ -253,7 +253,7 @@ public final class ModWorld {
     void broken(RustBlockEntity be) {
         RustBlock b = block(be);
         zones.remove(new Pos(world(be.getLevel()), be.getBlockPos()));
-        Deployers.forget(world(be.getLevel()) + be.getBlockPos());
+        Deployers.forget(be.getLevel(), world(be.getLevel()) + be.getBlockPos());
         if (b != null) {
             queue(b.modId(), event("broken", be.getLevel(), be.getBlockPos()));
         }
@@ -262,7 +262,7 @@ public final class ModWorld {
     void unloaded(RustBlockEntity be) {
         RustBlock b = block(be);
         zones.remove(new Pos(world(be.getLevel()), be.getBlockPos()));
-        Deployers.forget(world(be.getLevel()) + be.getBlockPos());
+        Deployers.forget(be.getLevel(), world(be.getLevel()) + be.getBlockPos());
         if (b != null) {
             queue(b.modId(), event("unloaded", be.getLevel(), be.getBlockPos()));
         }
@@ -524,7 +524,12 @@ public final class ModWorld {
         return new BlockPos(o.get("x").getAsInt(), o.get("y").getAsInt(), o.get("z").getAsInt());
     }
 
-    static JsonObject stackJson(ItemStack s, net.minecraft.core.HolderLookup.Provider ra) {
+    /** Lo inverso de {@link #stackJson}; null es la mano vacía. */
+    public static ItemStack readStack(JsonObject o, net.minecraft.core.HolderLookup.Provider ra) {
+        return o == null ? ItemStack.EMPTY : withComponents(stack(o.get("id").getAsString(), o.get("count").getAsInt()), o, ra);
+    }
+
+    public static JsonObject stackJson(ItemStack s, net.minecraft.core.HolderLookup.Provider ra) {
         JsonObject o = new JsonObject();
         o.addProperty("id", BuiltInRegistries.ITEM.getKey(s.getItem()).toString());
         o.addProperty("count", s.getCount());
@@ -1120,9 +1125,8 @@ public final class ModWorld {
                     reply(modId, "pushed", level, pos, c, extra);
                 }
                 case "deploy_check", "deploy" -> {
-                    JsonObject it = c.has("item") && !c.get("item").isJsonNull() ? c.getAsJsonObject("item") : null;
-                    ItemStack held = it == null ? ItemStack.EMPTY
-                        : withComponents(stack(it.get("id").getAsString(), it.get("count").getAsInt()), it, level.registryAccess());
+                    ItemStack held = readStack(c.has("item") && !c.get("item").isJsonNull() ? c.getAsJsonObject("item") : null,
+                        level.registryAccess());
                     BlockPos at = xyz(c.getAsJsonObject("at"));
                     Direction face = Direction.byName(c.get("face").getAsString());
                     ServerPlayer fake = Deployers.player(level, c.get("owner").getAsString());

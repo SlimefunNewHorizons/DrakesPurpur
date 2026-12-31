@@ -184,7 +184,8 @@ public final class ContraptionWalk {
             sails = matcher(rules.sails());
             sideAttached = matcher(rules.sideAttached());
             contact = matcher(rules.contacts());
-            actor = matcher(List.copyOf(rules.actors().keySet()));
+            // El desplegador sí sostiene hacia su frente: `isNotSupportive` no lo incluye.
+            actor = matcher(rules.actors().entrySet().stream().filter(a -> !"deployer".equals(a.getValue())).map(Map.Entry::getKey).toList());
             // isAnchoringBlockAt: el controlador y los bloques del mod que viajan no se recorren
             anchors.add(req.controller());
             for (Always a : req.always()) anchors.add(a.pos());

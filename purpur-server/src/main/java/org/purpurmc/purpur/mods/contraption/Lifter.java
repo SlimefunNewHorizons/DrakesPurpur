@@ -1,6 +1,7 @@
 // Copiado de loader-fabric por tools/sync_fork.py: los cambios van en el original.
 package org.purpurmc.purpur.mods.contraption;
 
+import com.google.gson.JsonParser;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -247,9 +248,15 @@ public final class Lifter {
             || (state.getCollisionShape(level, target).isEmpty() && !there.getCollisionShape(level, target).isEmpty());
     }
 
-    /** El grupo del bloque guardado (su {@code drakes_host_info}, igual en todos los miembros), o null. */
+    /**
+     * El grupo del bloque guardado (su {@code drakes_host_info}, igual en todos los miembros), o null. Sin posiciones en
+     * {@code group} no hay grupo: dos chasis o dos desplegadores iguales no van juntos.
+     */
     private static String group(CompoundTag entry) {
-        return entry.getCompound("nbt").flatMap(n -> n.getString("drakes_host_info")).orElse(null);
+        return entry.getCompound("nbt").flatMap(n -> n.getString("drakes_host_info")).filter(i -> {
+            var g = JsonParser.parseString(i).getAsJsonObject().getAsJsonArray("group");
+            return g != null && !g.isEmpty();
+        }).orElse(null);
     }
 
     /** Cierra el menú de todo jugador que tenga abierto un contenedor de esta entidad de bloque. */

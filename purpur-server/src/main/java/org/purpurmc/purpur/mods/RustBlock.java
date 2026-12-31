@@ -136,7 +136,7 @@ public final class RustBlock extends BaseEntityBlock {
     /** Solo los actores (el taladro) hacen algo cada tick, y solo en el server. */
     @Override
     public <T extends BlockEntity> BlockEntityTicker<T> getTicker(Level level, BlockState state, BlockEntityType<T> type) {
-        if (level.isClientSide() || !Actors.KINDS.containsKey(this)) {
+        if (level.isClientSide() || !Actors.fixed(this)) {
             return null;
         }
         return (l, pos, st, be) -> {
@@ -149,7 +149,7 @@ public final class RustBlock extends BaseEntityBlock {
     @Override
     protected void entityInside(BlockState state, Level level, BlockPos pos, Entity entity, InsideBlockEffectApplier effects,
             boolean precise) {
-        if (level instanceof ServerLevel sl && Actors.KINDS.containsKey(this) && level.getBlockEntity(pos) instanceof RustBlockEntity be) {
+        if (level instanceof ServerLevel sl && Actors.fixed(this) && level.getBlockEntity(pos) instanceof RustBlockEntity be) {
             Actors.touchFixed(sl, pos, be, entity);
         }
     }
@@ -197,7 +197,7 @@ public final class RustBlock extends BaseEntityBlock {
         if (def.sensesRedstone() && !level.isClientSide()) {
             ModWorld.get().redstoneChanged(level, pos);
         }
-        if (Actors.KINDS.containsKey(this) && !level.isClientSide() && level.getBlockEntity(pos) instanceof RustBlockEntity be) {
+        if (Actors.fixed(this) && !level.isClientSide() && level.getBlockEntity(pos) instanceof RustBlockEntity be) {
             Actors.poke(be);
         }
     }
