@@ -133,6 +133,19 @@ public final class DrakesPerf {
           max-defers: 12
           start-hour: -1           # -1 = 1 h tras arrancar (legado); 0-23 = hora local fija (p.ej. 5)
           timeout-minutes: 180
+        # DrakesGuard: con MSPT alto sostenido pausa la IA de los mobs que sobran en un chunk y retira flechas clavadas y
+        # orbes de experiencia. La IA vuelve al recuperarse el MSPT o al poner enabled: false.
+        entity-guard:
+          enabled: false
+          mspt-trigger: 45.0       # MSPT desde el que cuenta la saturacion
+          mspt-recover: 32.0       # por debajo se devuelve la IA
+          sustain-seconds: 10      # tiempo saturado antes de actuar
+          cooldown-seconds: 60     # espera entre actuaciones
+          chunk-mob-limit: 40      # mobs por chunk que conservan la IA
+          chunk-disposable-limit: 35 # flechas, orbes (y objetos si clean-items) por chunk antes de retirarlos
+          clean-items: false       # true = BORRA tambien objetos del suelo sin meta con mas de 30 s, incluidos los de una muerte
+          chunk-itemframe-warn: 48 # solo avisa; los marcos nunca se borran
+          notify-players: true
         """;
 
     private static volatile YamlConfiguration cfg = new YamlConfiguration();
