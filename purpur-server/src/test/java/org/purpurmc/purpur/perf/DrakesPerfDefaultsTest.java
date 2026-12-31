@@ -29,6 +29,7 @@ class DrakesPerfDefaultsTest {
         assertTrue(cfg.getBoolean("threads.chunk-gen.enabled"));
         assertFalse(cfg.getBoolean("native.slimefun.tick-engine"));
         assertEquals(50, cfg.getInt("maps.biome-preview-warn-ms"));
+        assertTrue(cfg.getBoolean("async-locator.enabled"));
         assertTrue(cfg.isConfigurationSection("backup"));
     }
 }

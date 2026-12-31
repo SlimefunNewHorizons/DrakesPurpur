@@ -5,83 +5,90 @@ Subject: [PATCH] Drakes: async structure locator for exploration maps and /locat
 
 
 diff --git a/net/minecraft/server/commands/LocateCommand.java b/net/minecraft/server/commands/LocateCommand.java
-index d018ec1c7876ddc883223d548fbe6a513e14bcfe..8a174ab45a2fb90845c1b5f67104d42ec8679d3c 100644
+index d018ec1c7876ddc883223d548fbe6a513e14bcfe..3af1cfe9b0e59f807c81b1010d5ed673e2af7335 100644
 --- a/net/minecraft/server/commands/LocateCommand.java
 +++ b/net/minecraft/server/commands/LocateCommand.java
-@@ -98,16 +98,26 @@ public class LocateCommand {
-             .orElseThrow(() -> ERROR_STRUCTURE_INVALID.create(resourceOrTag.asPrintable()));
+@@ -99,9 +99,24 @@ public class LocateCommand {
          BlockPos sourcePos = BlockPos.containing(source.getPosition());
          ServerLevel serverLevel = source.getLevel();
-+        // Drakes start - async /locate structure lookup
          Stopwatch stopwatch = Stopwatch.createStarted(Util.TICKER);
 -        Pair<BlockPos, Holder<Structure>> nearest = serverLevel.getChunkSource()
 -            .getGenerator()
 -            .findNearestMapStructure(serverLevel, target, sourcePos, 100, false);
--        stopwatch.stop();
--        if (nearest == null) {
--            throw ERROR_STRUCTURE_NOT_FOUND.create(resourceOrTag.asPrintable());
--        } else {
--            return showLocateResult(source, resourceOrTag, sourcePos, nearest, "commands.locate.structure.success", false, stopwatch.elapsed());
--        }
-+        source.sendSuccess(() -> Component.literal("Locating " + resourceOrTag.asPrintable() + "..."), false);
-+        org.purpurmc.purpur.perf.DrakesAsyncLocator.locateStructureSetAsync(
-+            serverLevel,
-+            target,
-+            sourcePos,
-+            100,
-+            false,
-+            nearest -> {
++        // Drakes start - async structure locator
++        final org.purpurmc.purpur.perf.DrakesAsyncLocator.Search search = org.purpurmc.purpur.perf.DrakesAsyncLocator.begin(serverLevel, target, sourcePos, 100, false);
++        if (search.pending()) {
++            source.sendSuccess(() -> Component.literal("Locating " + resourceOrTag.asPrintable() + "..."), false);
++            search.start((found, error) -> {
 +                stopwatch.stop();
-+                if (nearest == null) {
-+                    source.sendFailure(Component.literal("Could not find structure " + resourceOrTag.asPrintable() + " within reasonable distance"));
++                if (error != null) {
++                    source.sendFailure(Component.literal("The search for " + resourceOrTag.asPrintable() + " failed, see the server log"));
++                } else if (found == null) {
++                    source.sendFailure(Component.translatableEscape("commands.locate.structure.not_found", resourceOrTag.asPrintable()));
 +                } else {
-+                    showLocateResult(source, resourceOrTag, sourcePos, nearest, "commands.locate.structure.success", false, stopwatch.elapsed());
++                    showLocateResult(source, resourceOrTag, sourcePos, found, "commands.locate.structure.success", false, stopwatch.elapsed());
 +                }
-+            }
-+        );
-+        return 1;
-+        // Drakes end
++            });
++            return 1;
++        }
++        Pair<BlockPos, Holder<Structure>> nearest = search.result();
++        // Drakes end - async structure locator
+         stopwatch.stop();
+         if (nearest == null) {
+             throw ERROR_STRUCTURE_NOT_FOUND.create(resourceOrTag.asPrintable());
+diff --git a/net/minecraft/world/item/MapItem.java b/net/minecraft/world/item/MapItem.java
+index b75c7a1899ed64653a6d455159fc7c79e03efd77..f3ca81c0da74054b0c03df670818b76eff112e8d 100644
+--- a/net/minecraft/world/item/MapItem.java
++++ b/net/minecraft/world/item/MapItem.java
+@@ -296,6 +296,7 @@ public class MapItem extends Item {
+         MapItemSavedData data = getSavedData(itemStack, level);
+         if (data != null) {
+             if (owner instanceof Player player) {
++                org.purpurmc.purpur.perf.DrakesAsyncLocator.refresh(itemStack); // Drakes - async structure locator
+                 data.tickCarriedBy(player, itemStack, null);
+             }
+ 
+diff --git a/net/minecraft/world/level/chunk/ChunkGenerator.java b/net/minecraft/world/level/chunk/ChunkGenerator.java
+index 1624d73d63a848b1eced1964193f14f7ab9c1bc2..8f45524bf9965b09ebb4eb6229c6686e0027d763 100644
+--- a/net/minecraft/world/level/chunk/ChunkGenerator.java
++++ b/net/minecraft/world/level/chunk/ChunkGenerator.java
+@@ -141,7 +141,7 @@ public abstract class ChunkGenerator {
+         final org.bukkit.World bukkitWorld = level.getWorld();
+         final org.bukkit.Location origin = org.bukkit.craftbukkit.util.CraftLocation.toBukkit(pos, level);
+         final List<org.bukkit.generator.structure.Structure> apiStructures = wantedStructures.stream().map(org.bukkit.craftbukkit.generator.structure.CraftStructure::minecraftHolderToBukkit).toList();
+-        if (!apiStructures.isEmpty()) {
++        if (!apiStructures.isEmpty() && !org.purpurmc.purpur.perf.DrakesAsyncLocator.isLocatorThread()) { // Drakes - already fired on the main thread
+             final io.papermc.paper.event.world.StructuresLocateEvent event = new io.papermc.paper.event.world.StructuresLocateEvent(bukkitWorld, origin, apiStructures, maxSearchRadius, createReference);
+             if (!event.callEvent()) {
+                 return null;
+@@ -329,7 +329,7 @@ public abstract class ChunkGenerator {
+         return null;
      }
  
-     private static int locateBiome(final CommandSourceStack source, final ResourceOrTagArgument.Result<Biome> elementOrTag) throws CommandSyntaxException {
+-    private static boolean tryAddReference(final StructureManager manager, final StructureStart start) {
++    private static synchronized boolean tryAddReference(final StructureManager manager, final StructureStart start) { // Drakes - also called by the async locator
+         if (start.canBeReferenced()) {
+             manager.addReference(start);
+             return true;
 diff --git a/net/minecraft/world/level/storage/loot/functions/ExplorationMapFunction.java b/net/minecraft/world/level/storage/loot/functions/ExplorationMapFunction.java
-index d53fdb29623802f3001706bd750da1ca88a694a9..60dc2c9c69ecb83648419701868b474845a9b09a 100644
+index d53fdb29623802f3001706bd750da1ca88a694a9..59b9a180f9416e826528ed4f7d2c577847527ad5 100644
 --- a/net/minecraft/world/level/storage/loot/functions/ExplorationMapFunction.java
 +++ b/net/minecraft/world/level/storage/loot/functions/ExplorationMapFunction.java
-@@ -101,15 +101,28 @@ public class ExplorationMapFunction extends LootItemConditionalFunction {
+@@ -101,9 +101,15 @@ public class ExplorationMapFunction extends LootItemConditionalFunction {
                  ? !level.paperConfig().environment.treasureMaps.findAlreadyDiscoveredVillager
                  : !level.paperConfig().environment.treasureMaps.findAlreadyDiscoveredLootTable.or(!this.skipKnownStructures);
              // Paper end - Configurable cartographer treasure maps
 -            BlockPos nearestMapStructure = level.findNearestMapStructure(
 -                this.destination, BlockPos.containing(lootPos), this.searchRadius, shouldSkipKnownStructures // Paper - Configurable cartographer treasure maps
--            );
--            if (nearestMapStructure != null) {
--                ItemStack map = MapItem.create(level, nearestMapStructure.getX(), nearestMapStructure.getZ(), this.zoom, true, true);
--                MapItem.renderBiomePreviewMap(level, map);
--                MapItemSavedData.addTargetDecoration(map, nearestMapStructure, "+", this.mapDecoration);
--                return map;
-+            // Drakes start - async structure lookup to avoid blocking main Server thread
-+            final BlockPos origin = BlockPos.containing(lootPos);
-+            final ItemStack placeholderMap = MapItem.create(level, origin.getX(), origin.getZ(), this.zoom, true, true);
-+            final net.minecraft.world.level.saveddata.maps.MapId mapId = placeholderMap.get(net.minecraft.core.component.DataComponents.MAP_ID);
-+            if (mapId != null) {
-+                org.purpurmc.purpur.perf.DrakesAsyncLocator.locateStructureTagAsync(
-+                    level,
-+                    this.destination,
-+                    origin,
-+                    this.searchRadius,
-+                    shouldSkipKnownStructures,
-+                    found -> {
-+                        if (found != null) {
-+                            org.purpurmc.purpur.perf.DrakesAsyncLocator.applyFoundStructureToMap(
-+                                level, mapId, found, this.zoom, this.mapDecoration, lootPos
-+                            );
-+                        }
-+                    }
-+                );
-             }
-+            return placeholderMap;
-+            // Drakes end
-         }
- 
-         return itemStack;
++            // Drakes start - async structure locator
++            final org.purpurmc.purpur.perf.DrakesAsyncLocator.Search search = org.purpurmc.purpur.perf.DrakesAsyncLocator.begin(
++                level, this.destination, BlockPos.containing(lootPos), this.searchRadius, shouldSkipKnownStructures // Paper - Configurable cartographer treasure maps
+             );
++            if (search.pending()) {
++                return search.startMap(BlockPos.containing(lootPos), this.zoom, this.mapDecoration, context.getOptionalParameter(LootContextParams.THIS_ENTITY));
++            }
++            BlockPos nearestMapStructure = search.position();
++            // Drakes end - async structure locator
+             if (nearestMapStructure != null) {
+                 ItemStack map = MapItem.create(level, nearestMapStructure.getX(), nearestMapStructure.getZ(), this.zoom, true, true);
+                 MapItem.renderBiomePreviewMap(level, map);

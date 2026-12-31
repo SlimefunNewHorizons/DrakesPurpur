@@ -143,6 +143,9 @@ public final class DrakesPerf {
         maps:
           biome-preview-step: 4    # 1 vanilla | 2 | 4 | 8 | 0 sin vista previa
           biome-preview-warn-ms: 50
+        # Busca estructuras (/locate y mapas de exploracion) fuera del hilo principal. false = como Paper.
+        async-locator:
+          enabled: true
         # Datapacks: si sus funciones no caben en el presupuesto por tick, las mas caras se turnan (nunca dos ticks
         # seguidos sin correr). Misma regla para todos. Bajo el presupuesto no cambia nada.
         datapack-pacing:
