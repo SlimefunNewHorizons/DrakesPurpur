@@ -64,7 +64,7 @@ behaves as it did without them (`DrakesPerfOptInTest`). Section 6 has the measur
 | `workers.max-threads` | `0` | `RyzenWorkerPool`: `0` = `max(4, cores - 2)`, `-1` = conservative automatic, `> 0` = fixed cap |
 
 Known limits, checked in the 26.2 sources:
-- Paper already expires `World#loadChunk` tickets after `chunk-gc.period-in-ticks` (600 ticks), so sweeping empty worlds can gain little.
+- Paper already expires `World#loadChunk` tickets after `chunk-gc.period-in-ticks` (600 ticks), so sweeping empty worlds gained nothing (section 6).
 - Nothing in the server fills `HorizonLodCache` today except its self-test, so `offheap-cache` saves nothing until something uses it.
 - The session maps that `memory-guard` prunes are filled only by plugins and `/drakes test`.
 
@@ -123,15 +123,54 @@ Script (read-only, kept outside this repository): `~/ai-hub/scripts/medir_rendim
 
 ## 6. Before/after benchmark of the optional pieces (PR #5)
 
-**Status: not measured yet.** The in-server comparison starts real servers, which requires accepting the
-[Minecraft EULA](https://aka.ms/MinecraftEULA). Until this section has numbers, treat every optional key in section 3 as having unknown gain.
+Measured 2026-12-30 with `tools/perf-bench` on a real server built from each version.
 
-How to run it (Java 25; every start uses a new directory and nothing is deleted):
+- **Hardware:** Intel Core i5-10300H (4 cores / 8 threads), 20 GB RAM, Windows 11. A laptop with other programs open, not the VPS or Nova.
+- **Java:** Temurin 25.0.4.1+1, `-Xms1536M -Xmx1536M -XX:+UseG1GC`. The same Rust library for every variant.
+- **Repetitions:** 5 server starts per column, variants in rotating order, each on a fresh copy of the same world.
+- **Load:** 4 in-memory `ServerPlayer`s flying at 24 blocks/s for 30 s over pregenerated terrain (seed 12345, view 8, simulation 5, peaceful).
+  Before that, 400 `World#loadChunk` calls in a world without players.
+- **Variants:** *production* = `7f4069e12`; *off* = this branch with the defaults; *on* = this branch with `chunk-reclaimer` (`unload-delay-ticks: 40`),
+  `memory-guard` and `offheap-cache` enabled.
+
+Median [min-max], n=5:
+
+| Metric | Production | Off (default) | On |
+|---|---|---|---|
+| Loaded chunks in flight (mean) | 3133 [3120-3149] | 3111 [3060-3148] | **2135 [2118-2140]** |
+| Heap retained after GC, MB | 664 [661-666] | 663 [656-668] | **569 [566-572]** |
+| Heap used in flight (mean), MB | 1043 [1000-1103] | 1031 [999-1045] | 1051 [1018-1051] |
+| GC time in flight, ms | 491 [478-537] | 523 [518-570] | 509 [497-533] |
+| MSPT mean | 25.2 [22.1-28.9] | 23.4 [20.1-30.3] | 20.7 [19.0-21.6] |
+| MSPT p95 | 47.1 [45.0-51.5] | 43.3 [40.3-56.6] | 41.3 [36.6-44.5] |
+| Seconds until an empty world unloads | 30.7 [30.5-30.9] | 30.5 [30.4-30.7] | 30.6 [30.5-31.2] |
+| `DrakesProfiler.takeSnapshot()`, us | 981 [791-1275] | **337 [305-680]** | 453 [260-509] |
+
+What this shows:
+- **Off matches production** in chunks, heap, GC and MSPT: the ranges overlap. Only the profiler snapshot is faster (about 3x), with the same figures.
+- **On keeps 32% fewer chunks loaded and 14% less heap retained** (95 MB of 664). That comes from the shorter unload delay: the LOD cache was empty and
+  `memory-guard` fired in 3 of the 5 runs and freed 0 session records and 0 tickets.
+- **No proven MSPT or GC gain.** *On* has the lowest MSPT median, but its range overlaps with *off*, which is the same build.
+- **Sweeping empty worlds gained nothing:** Paper unloads them at 30 s on its own.
+- The cost of the shorter delay was not measured: a player who turns back within 2-10 s makes the server load those chunks again.
+  Paper's `chunks.delay-chunk-unloads-by: 2s` sets the same value without the reclaimer.
+
+LOD tile stores, 2048 tiles of real terrain (50.5 KB serialized each), 5 starts, 16 MB cap. Nothing in the server fills this cache today, so this is
+potential, not a current saving:
+
+| Store | Tiles kept | JVM heap, MB | Put, us (median) | Get, us (median) |
+|---|---|---|---|---|
+| Heap objects (default) | 2048 | 457 [443-460] | 1.6 [1.2-3.7] | 0.5 [0.4-1.0] |
+| Compressed, Java | 1230 | 16.5 [15.5-17.2] | 1479 [1253-1678] | 245 [213-338] |
+| Compressed, Rust off-heap | 1230 | ~0, plus 16.0 native | 1383 [1219-1431] | 217 [208-264] |
+
+Compression saves about 94% of the memory per tile and makes each access hundreds of times slower. Rust and Java take similar time; Rust only moves
+the 16 MB out of the heap.
+
+**Not measured:** real network and clients (the players have no socket), plugins such as Slimefun, Linux, the VPS, runs longer than a minute,
+`workers.max-threads`, `load-governor.heap-high-percent` and `min-view-distance`.
+
+To repeat it (needs Java 25 and accepting the [Minecraft EULA](https://aka.ms/MinecraftEULA); about 30 minutes; every start uses a new directory):
 ```
-EULA=true JAVA=/path/to/jdk-25/bin/java tools/perf-bench/run.sh <work_dir> <production.jar> <branch.jar> <rust_library_dir> 5
+EULA=true JAVA=/path/to/jdk-25/bin/java tools/perf-bench/run.sh build/perf-bench/run <production.jar> <branch.jar> <rust_library_dir> 5
 ```
-- Variants, in rotating order: production, branch with everything off, branch with `unload-delay-ticks: 40`, `memory-guard` and `offheap-cache` on.
-- Load: 4 in-memory `ServerPlayer`s flying at 24 blocks/s for 30 s over pregenerated terrain (seed 12345, view 8, simulation 5, 1.5 GB heap, G1),
-  then 400 `World#loadChunk` chunks in an empty world, then the LOD stores filled with real terrain tiles.
-- Output: median [min-max] and n of loaded chunks, heap, GC, MSPT, profiler snapshot time and seconds until idle chunks unload.
-- Not covered: real network and clients (the players have no socket), `workers.max-threads`, and `memory-guard` savings (section 3 says why).

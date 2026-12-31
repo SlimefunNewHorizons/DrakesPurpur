@@ -10,14 +10,15 @@ mkdir -p "$1"; W=$(abs "$1"); PROD=$(abs "$2"); RAMA=$(abs "$3"); LIB=$(abs "$4"
 OUT="$W/resultados.tsv"
 
 # Extrae las bibliotecas de los dos jars (sin arrancar el servidor) y compila el plugin contra la rama.
-for j in "$PROD" "$RAMA"; do "$JAVA" -DbundlerMainClass= -DbundlerRepoDir="$W/bundle-$(basename "$j" .jar)" -jar "$j" > /dev/null; done
+for j in "$PROD" "$RAMA"; do "$JAVA" -DbundlerMainClass= -DbundlerRepoDir="$W/bundle-$(basename "$j" .jar)" -jar "$j" > /dev/null 2>&1 || true; done # sale con error a proposito: no hay clase principal
 CP=$(find "$W/bundle-$(basename "$RAMA" .jar)" -name '*.jar' | tr '\n' "$(case "$(uname)" in MINGW*|MSYS*) echo ';';; *) echo ':';; esac)")
 BIN=$(dirname "$(command -v "$JAVA")")
 "$BIN/javac" -nowarn -d "$W/clases" -cp "$CP" "$HERE/PerfBench.java"
 "$BIN/jar" cf "$W/PerfBench.jar" -C "$W/clases" . -C "$HERE" plugin.yml
 
 servidor() { # <variante> <modo> <jar> <piezas: false|true>
-  local d; d=$(mktemp -d "$W/srv-XXXXXX"); mkdir -p "$d/plugins" "$d/drakes-data"
+  local d; d=$(mktemp -d "$W/srv-XXXXXX"); mkdir -p "$d/plugins/bStats" "$d/drakes-data"
+  echo "enabled: false" > "$d/plugins/bStats/config.yml" # sin telemetria
   if [ -d "$W/mundo" ]; then cp -r "$W/mundo" "$d/world"; fi
   cp "$W/PerfBench.jar" "$d/plugins/"; echo "eula=true" > "$d/eula.txt"
   cat > "$d/server.properties" <<P

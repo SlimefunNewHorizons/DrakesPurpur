@@ -114,7 +114,7 @@ public final class PerfBench extends JavaPlugin implements Listener {
     private void emptyWorld() throws Exception {
         int base = main(() -> world().getChunkCount());
         main(() -> {
-            for (int i = 0; i < 400; i++) world().loadChunk(i % 20, 20 + i / 20);
+            for (int i = 0; i < 400; i++) world().loadChunk(i % 50, i / 50 - 4); // zona pregenerada
             return null;
         });
         int loaded = main(() -> world().getChunkCount());
@@ -216,12 +216,17 @@ public final class PerfBench extends JavaPlugin implements Listener {
     private void lod() throws Exception {
         ServerLevel level = MinecraftServer.getServer().overworld();
         List<byte[]> tiles = new ArrayList<>();
-        for (int i = 0; tiles.size() < HorizonLodCache.DEFAULT_MAX_ENTRIES; i++) {
-            int lane = i / (LENGTH_CHUNKS * 2 * VIEW), k = i % (LENGTH_CHUNKS * 2 * VIEW);
-            int cx = k % LENGTH_CHUNKS, cz = lane * LANE_CHUNKS - VIEW + k / LENGTH_CHUNKS;
-            LevelChunk c = main(() -> level.getChunk(cx, cz));
-            byte[] b = HorizonLodProtocol.encodeReply(0, columns(c));
-            if (b.length > 2) tiles.add(b);
+        for (int i = 0; tiles.size() < HorizonLodCache.DEFAULT_MAX_ENTRIES; i += 16) {
+            int from = i;
+            main(() -> { // 16 chunks por tick: uno por tick tardaria minutos
+                for (int j = from; j < from + 16; j++) {
+                    int lane = j / (LENGTH_CHUNKS * 2 * VIEW), k = j % (LENGTH_CHUNKS * 2 * VIEW);
+                    LevelChunk c = level.getChunk(k % LENGTH_CHUNKS, lane * LANE_CHUNKS - VIEW + k / LENGTH_CHUNKS);
+                    byte[] b = HorizonLodProtocol.encodeReply(0, columns(c));
+                    if (b.length > 2) tiles.add(b);
+                }
+                return null;
+            });
         }
         emit("lod_tiles", tiles.size());
         emit("lod_tile_serializado_kb_medio", tiles.stream().mapToInt(b -> b.length).average().orElse(0) / 1024);
