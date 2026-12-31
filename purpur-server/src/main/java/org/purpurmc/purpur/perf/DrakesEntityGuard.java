@@ -4,16 +4,17 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
+import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.*;
+import org.bukkit.persistence.PersistentDataType;
 import org.purpurmc.purpur.nativelib.HybridNative;
 
 import java.lang.foreign.*;
 import java.lang.invoke.MethodHandle;
 import java.nio.file.Path;
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Logger;
 
 /**
@@ -39,7 +40,8 @@ public final class DrakesEntityGuard {
 
     private static long highSinceMs = -1;
     private static long lastActionMs = 0;
-    private static final Set<UUID> THROTTLED_MOBS = ConcurrentHashMap.newKeySet();
+    /** setAware(false) se guarda en el NBT: la marca se guarda con el mob para poder deshacerlo tras descargar el chunk o reiniciar. */
+    private static final NamespacedKey PAUSED = new NamespacedKey("drakespurpur", "guard_paused_ai");
 
     private DrakesEntityGuard() {}
 
@@ -174,15 +176,11 @@ public final class DrakesEntityGuard {
         try {
             if (!e.getPersistentDataContainer().getKeys().isEmpty()) return true;
         } catch (Throwable ignored) {}
+        if (e instanceof Trident) return true;
+        if (e instanceof ExperienceOrb orb && orb.getSpawnReason() == ExperienceOrb.SpawnReason.PLAYER_DEATH) return true;
         if (e instanceof Item item) {
-            var stack = item.getItemStack();
-            if (stack != null && stack.hasItemMeta()) {
-                var meta = stack.getItemMeta();
-                if (meta != null && (meta.hasDisplayName() || !meta.getPersistentDataContainer().getKeys().isEmpty())) {
-                    return true; // ítems de Slimefun u objetos renombrados: intocables
-                }
-            }
-            if (item.getTicksLived() < 600) return true; // menos de 30s en el suelo
+            // encantados, dañados, renombrados, con contenido o de Slimefun: intocables; el resto, tras 30 s en el suelo
+            return item.getItemStack().hasItemMeta() || item.getTicksLived() < 600;
         }
         return false;
     }
@@ -198,15 +196,15 @@ public final class DrakesEntityGuard {
 
     /** Llamado desde DrakesPerf.sample() en el hilo principal. */
     public static void tick(long nowMs, double mspt, YamlConfiguration cfg) {
-        if (cfg == null || !cfg.getBoolean("entity-guard.enabled", true)) return;
+        if (cfg == null) return;
         double triggerMspt = cfg.getDouble("entity-guard.mspt-trigger", 45.0);
         double recoverMspt = cfg.getDouble("entity-guard.mspt-recover", 32.0);
         long sustainMs = cfg.getLong("entity-guard.sustain-seconds", 10) * 1000L;
         long cooldownMs = cfg.getLong("entity-guard.cooldown-seconds", 60) * 1000L;
 
-        if (mspt < recoverMspt) {
+        if (mspt < recoverMspt || !cfg.getBoolean("entity-guard.enabled", false)) {
             highSinceMs = -1;
-            if (!THROTTLED_MOBS.isEmpty()) restoreThrottledMobs();
+            restoreThrottledMobs();
             return;
         }
         if (mspt < triggerMspt) {
@@ -223,6 +221,7 @@ public final class DrakesEntityGuard {
         int mobLim = cfg.getInt("entity-guard.chunk-mob-limit", 40);
         int itemLim = cfg.getInt("entity-guard.chunk-disposable-limit", 35);
         int frameLim = cfg.getInt("entity-guard.chunk-itemframe-warn", 48);
+        boolean cleanItems = cfg.getBoolean("entity-guard.clean-items", false);
         boolean notifyPlayers = cfg.getBoolean("entity-guard.notify-players", true);
 
         int totalThrottled = 0;
@@ -243,7 +242,7 @@ public final class DrakesEntityGuard {
                 cx[i] = loc.getBlockX() >> 4;
                 cz[i] = loc.getBlockZ() >> 4;
                 kd[i] = classify(e);
-                pr[i] = isProtected(e) ? (byte) 1 : (byte) 0;
+                pr[i] = isProtected(e) || (e instanceof Item && !cleanItems) ? (byte) 1 : (byte) 0;
             }
             byte[] actions = new byte[n];
             int[] hotspots = new int[18]; // top 3 chunks por mundo
@@ -253,8 +252,8 @@ public final class DrakesEntityGuard {
             for (int i = 0; i < n; i++) {
                 if (actions[i] == ACTION_THROTTLE_AI && ents.get(i) instanceof Mob mob) {
                     if (mob.isAware()) {
+                        mob.getPersistentDataContainer().set(PAUSED, PersistentDataType.BYTE, (byte) 1);
                         mob.setAware(false);
-                        THROTTLED_MOBS.add(mob.getUniqueId());
                         totalThrottled++;
                     }
                 } else if (actions[i] == ACTION_CLEAN_DISPOSABLE) {
@@ -289,17 +288,16 @@ public final class DrakesEntityGuard {
         }
     }
 
+    // shortcut: recorre los mobs cargados en cada muestreo (10 s por defecto); pasar a EntitiesLoadEvent si llega a pesar
     private static void restoreThrottledMobs() {
         int restored = 0;
-        Iterator<UUID> it = THROTTLED_MOBS.iterator();
-        while (it.hasNext()) {
-            UUID id = it.next();
-            Entity e = Bukkit.getEntity(id);
-            if (e instanceof Mob mob && mob.isValid()) {
+        for (World w : Bukkit.getWorlds()) {
+            for (Mob mob : w.getEntitiesByClass(Mob.class)) {
+                if (!mob.getPersistentDataContainer().has(PAUSED)) continue;
                 mob.setAware(true);
+                mob.getPersistentDataContainer().remove(PAUSED);
                 restored++;
             }
-            it.remove();
         }
         if (restored > 0) {
             LOG.info("[DrakesGuard] MSPT recuperado: restaurada IA de " + restored + " mobs.");
