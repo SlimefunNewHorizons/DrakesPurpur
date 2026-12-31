@@ -139,6 +139,15 @@ public final class DrakesGrimGuard {
         CLICK_TRACKER.remove(playerUuid);
     }
 
+    /** Olvida a los jugadores sin actividad desde hace {@code maxIdleMs}; devuelve cuantos registros quito. */
+    public static int pruneStale(long maxIdleMs) {
+        long cutoff = System.currentTimeMillis() - maxIdleMs;
+        int before = MOVEMENT_TRACKER.size() + CLICK_TRACKER.size();
+        MOVEMENT_TRACKER.values().removeIf(s -> s.lastTimeMs < cutoff);
+        CLICK_TRACKER.values().removeIf(s -> s.windowStartMs < cutoff);
+        return Math.max(0, before - MOVEMENT_TRACKER.size() - CLICK_TRACKER.size());
+    }
+
     public static AnticheatStats getStats() {
         return new AnticheatStats(
             BLOCKED_REACH_VIOLATIONS.get(),

@@ -162,6 +162,11 @@ public final class DrakesStaffEngine {
         return ALT_CACHE.getOrDefault(uuid, new AltRecord("127.0.0.1", "CL", "Local/Fiber", 1));
     }
 
+    /** Suelta la cache de IP de la sesion; no toca vanish, freeze ni godmode. */
+    public static void clearSessionCache(UUID uuid) {
+        ALT_CACHE.remove(uuid);
+    }
+
     public static Set<UUID> getVanishedPlayers() {
         return Collections.unmodifiableSet(VANISHED_PLAYERS);
     }
