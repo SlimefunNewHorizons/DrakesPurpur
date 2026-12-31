@@ -174,3 +174,14 @@ To repeat it (needs Java 25 and accepting the [Minecraft EULA](https://aka.ms/Mi
 ```
 EULA=true JAVA=/path/to/jdk-25/bin/java tools/perf-bench/run.sh build/perf-bench/run <production.jar> <branch.jar> <rust_library_dir> 5
 ```
+
+## 7. Structure searches off the main thread (`async-locator`)
+
+On by default. Applies to `/locate structure` typed by a player and to exploration maps.
+
+- `StructuresLocateEvent` fires on the main thread; only the search runs on the pool.
+- A map keeps its request in its custom data (`drakes_map_search`) and gets its target while a player carries it, also after a restart.
+- A villager shows the map as out of stock until it has a target. If nothing is in range, the trade is removed the next time it is opened and is not replaced.
+- Functions, command blocks, `execute store` and the console search in place, as in Paper, and can stall the server.
+- A search that fails is retried only after a restart.
+- `async-locator.enabled: false` restores the Paper behaviour. Maps still pending are completed anyway.

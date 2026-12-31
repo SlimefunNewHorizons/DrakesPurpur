@@ -327,7 +327,9 @@ public final class DrakesPerf {
     }
 
     private static void onMain(Runnable r) {
-        MinecraftServer.getServer().execute(r);
+        final MinecraftServer server = MinecraftServer.getServer();
+        // once the server has stopped, tasks run in place on the calling thread
+        server.execute(() -> { if (server.isSameThread()) r.run(); });
     }
 
     // ---- muestreo (hilo principal) ---------------------------------------------------------
