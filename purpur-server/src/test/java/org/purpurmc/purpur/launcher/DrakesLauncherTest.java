@@ -9,13 +9,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
 import java.io.PrintStream;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.zip.ZipEntry;
@@ -419,7 +423,7 @@ class DrakesLauncherTest {
     }
 
     @Test
-    void withoutLauncherFileItBootsNativeAndNeverAsks(@TempDir Path dir) throws IOException {
+    void skippingTheMenuBootsNativeAndNeverAsks(@TempDir Path dir) throws IOException {
         Files.createDirectories(dir.resolve("drakes-data"));
         Files.writeString(dir.resolve("drakes-data/mods.yml"), "enabled: false\n");
         var in = new BufferedReader(new StringReader("3\n1\n"));
@@ -430,6 +434,36 @@ class DrakesLauncherTest {
         assertEquals("3", in.readLine(), "el lanzador no debe leer la consola");
         assertFalse(Files.exists(dir.resolve(LauncherConfig.DEFAULT_PATH)));
         assertEquals("enabled: false\n", Files.readString(dir.resolve("drakes-data/mods.yml")));
+    }
+
+    @Test
+    void firstStartShowsTheMenuAndRemembersTheAnswer(@TempDir Path dir) throws IOException {
+        assertTrue(DrakesLauncher.shouldAsk(dir, false, false));
+        assertFalse(DrakesLauncher.shouldAsk(dir, false, true));
+        var bytes = new ByteArrayOutputStream();
+        var in = DrakesLauncher.consoleReader(new ByteArrayInputStream("5\n8\n".getBytes(StandardCharsets.UTF_8)), 5_000);
+
+        var outcome = DrakesLauncher.bootstrap(dir, true, in, new PrintStream(bytes, true, StandardCharsets.UTF_8), new String[0]);
+
+        assertTrue(bytes.toString(StandardCharsets.UTF_8).contains("Elige el modo de cargador (1-7):"));
+        assertTrue(outcome.continueNativePurpur());
+        assertEquals(ServerMode.PLUGINS_ONLY, LauncherConfig.load(dir.resolve(LauncherConfig.DEFAULT_PATH)).mode());
+        assertFalse(DrakesLauncher.shouldAsk(dir, false, false), "ya eligio: no se pregunta otra vez");
+        assertTrue(DrakesLauncher.shouldAsk(dir, true, false), "--select-mode siempre pregunta");
+    }
+
+    @Test
+    void unansweredMenuBootsNativeAndAsksAgainNextTime(@TempDir Path dir) throws IOException {
+        try (var silent = new PipedOutputStream(); var console = new PipedInputStream(silent)) { // consola abierta en la que nadie escribe
+            var outcome = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(20), () ->
+                DrakesLauncher.bootstrap(dir, true, DrakesLauncher.consoleReader(console, 300), SILENT, new String[0]));
+            assertTrue(outcome.continueNativePurpur());
+            assertTrue(DrakesLauncher.shouldAsk(dir, false, false));
+
+            silent.write("list\n".getBytes(StandardCharsets.UTF_8));
+            assertEquals("list", new BufferedReader(new java.io.InputStreamReader(console, StandardCharsets.UTF_8)).readLine(),
+                "lo que se escriba despues es para la consola del servidor");
+        }
     }
 
     @Test
@@ -507,6 +541,19 @@ class DrakesLauncherTest {
         assertEquals(Set.of(), criticalsFor(dir, config(ServerMode.NEOFORGE, ModLoader.NEOFORGE, GameVersion.V1_21_1, "21.1.269"), neo));
         assertEquals(Set.of(), criticalsFor(dir, config(ServerMode.NEOFORGE, ModLoader.NEOFORGE, GameVersion.V1_21_1, ""), neo));
 
+        // Sin corchetes es una version recomendada y NeoForge acepta cualquiera (EnderIO 8.2.12); con corchetes es exacta
+        var neo269 = config(ServerMode.NEOFORGE, ModLoader.NEOFORGE, GameVersion.V1_21_1, "21.1.269");
+        assertEquals(Set.of(), criticalsFor(dir, neo269, Map.of("META-INF/neoforge.mods.toml", toml("neoforge", "21.1.216", "1.21"))));
+        assertEquals(Set.of("LOADER_VERSION_MISMATCH"),
+            criticalsFor(dir, neo269, Map.of("META-INF/neoforge.mods.toml", toml("neoforge", "[21.1.216]", "[1.21.1]"))));
+
+        // El cargador ignora las dependencias que no van a nombre de un modId del archivo (do-a-barrel-roll / do_a_barrel_roll)
+        String impossible = toml("neoforge", "[99,)", "[1.99]");
+        assertEquals(Set.of(), criticalsFor(dir, neo269,
+            Map.of("META-INF/neoforge.mods.toml", impossible.replace("[[dependencies.m]]", "[[dependencies.m-otro]]"))));
+        assertEquals(Set.of("LOADER_VERSION_MISMATCH", "MC_VERSION_MISMATCH"), criticalsFor(dir, neo269,
+            Map.of("META-INF/neoforge.mods.toml", impossible.replace("[[dependencies.m]]", "[[dependencies.\"m\"]] # nota"))));
+
         // Las versiones 26.x de NeoForge tienen 4 numeros y el ultimo es el que cambia
         var neo26 = Map.of("META-INF/neoforge.mods.toml", toml("neoforge", "[26.1.2.100,)", "[26.1.2]"));
         assertEquals(Set.of("LOADER_VERSION_MISMATCH"),
@@ -519,6 +566,37 @@ class DrakesLauncherTest {
         // La version de Arclight no es la de Forge: no se puede comparar
         var forge = Map.of("META-INF/mods.toml", toml("forge", "[47.2,)", "[1.20.1]"));
         assertEquals(Set.of(), criticalsFor(dir, config(ServerMode.MODS_AND_PLUGINS, ModLoader.FORGE, GameVersion.V1_20_1, "1.0.6"), forge));
+    }
+
+    @Test
+    void publishedLoaderVersionsAreSortedStableFirstAndNewestFirst() {
+        // El maven de Forge no publica la lista en orden
+        String forge = "<version>1.20.1-47.4.5</version><version>1.21.1-52.1.2</version><version>1.20.1-47.4.32</version><version>1.20.1-47.4.4</version>";
+        assertEquals(List.of("47.4.32", "47.4.5", "47.4.4"), EngineDownloader.mavenVersions(forge, "1.20.1-"));
+        String neo = "<version>21.1.9</version><version>21.1.219-beta</version><version>21.10.1</version><version>21.1.72</version>";
+        assertEquals(List.of("21.1.72", "21.1.9", "21.1.219-beta"), EngineDownloader.mavenVersions(neo, "21.1."));
+        assertEquals(List.of("0.20.1", "0.16.9"),
+            EngineDownloader.fabricVersions("[{\"version\":\"0.20.1\",\"stable\":true},{\"version\":\"0.16.9\",\"stable\":false}]"));
+    }
+
+    @Test
+    void loaderVersionIsTheOneMostModsAccept(@TempDir Path dir) throws IOException {
+        writeJar(dir.resolve("mods/a.jar"), Map.of("META-INF/neoforge.mods.toml", toml("neoforge", "[21.1.100,)", "[1.21.1]")));
+        writeJar(dir.resolve("mods/b.jar"), Map.of("META-INF/neoforge.mods.toml", toml("neoforge", "[21.1,21.1.200)", "[1.21.1]")));
+        writeJar(dir.resolve("mods/c.jar"), Map.of("META-INF/neoforge.mods.toml", toml("neoforge", "21.1.216", "[1.21.1]")));
+        var cfg = config(ServerMode.NEOFORGE, ModLoader.NEOFORGE, GameVersion.V1_21_1, "");
+        List<String> ranges = ModCompatibilityAnalyzer.loaderRanges(dir, cfg, planOf(cfg));
+        assertEquals(List.of("*", "[21.1,21.1.200)", "[21.1.100,)"), ranges.stream().sorted().toList());
+
+        // La mas nueva que cumple con todos
+        assertEquals("21.1.199", EngineDownloader.bestLoaderVersion(List.of("21.1.269", "21.1.200", "21.1.199", "21.1.100"), ranges));
+        // Ninguna cumple con todos: en empate gana la primera, que es la que ya esta en uso
+        assertEquals("21.1.72", EngineDownloader.bestLoaderVersion(List.of("21.1.72", "21.1.269", "21.1.50"), ranges));
+        assertEquals("21.1.269", EngineDownloader.bestLoaderVersion(List.of("21.1.269", "21.1.199"), List.of()));
+
+        // Rangos dobles de Maven
+        assertFalse(ModCompatibilityAnalyzer.isVersionInRange("21.1.269", "(,20],[21.1.300,)"));
+        assertTrue(ModCompatibilityAnalyzer.isVersionInRange("21.1.269", "(,20], [21.1.200,)"));
     }
 
     @Test

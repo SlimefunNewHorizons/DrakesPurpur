@@ -16,6 +16,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -31,6 +34,8 @@ public final class EngineDownloader {
     private static final String USER_AGENT = "DrakesPurpur-Launcher/26.2 (https://github.com/SlimefunNewHorizons/DrakesPurpur)";
     private static final Pattern XML_VERSION = Pattern.compile("<version>([^<]+)</version>");
     private static final Pattern ARGS_LIBRARY = Pattern.compile("libraries[/\\\\][^\\s;:\"]+\\.jar");
+    private static final String FABRIC_LOADERS = "https://meta.fabricmc.net/v2/versions/loader";
+    private static final String FORGE_MAVEN = "https://maven.minecraftforge.net/net/minecraftforge/forge/";
     private static final String ARCLIGHT_RELEASES = "https://api.github.com/repos/IzzelAliz/Arclight/releases?per_page=100";
 
     public record ModrinthFile(String url, String filename) {}
@@ -72,12 +77,12 @@ public final class EngineDownloader {
             if (custom != null) {
                 return DownloadResult.ok(custom, version, "Usando custom-server-jar: " + custom);
             }
-            if (version.isBlank() && canDownload) {
+            if (canDownload) {
                 try {
-                    version = latestLoaderVersion(http, plan, cfg);
+                    version = chooseLoaderVersion(http, plan, cfg, engineDir);
                 } catch (Exception e) {
-                    if (findInstalledLaunchTarget(engineDir, "") == null) throw e;
-                    System.out.println("[DrakesLauncher] AVISO: no se pudo consultar la ultima version (" + e.getMessage()
+                    if (findInstalledLaunchTarget(engineDir, version) == null) throw e;
+                    System.out.println("[DrakesLauncher] AVISO: no se pudieron consultar las versiones publicadas (" + e.getMessage()
                         + "); se usa la instalada.");
                 }
             }
@@ -112,11 +117,47 @@ public final class EngineDownloader {
         }
     }
 
+    /** Mantiene la version actual (o la ultima) si todos los mods la aceptan; si no, la publicada que aceptan mas mods. */
+    private static String chooseLoaderVersion(HttpClient http, CompatibilityMatrix.SupportPlan plan, LauncherConfig cfg,
+                                              Path serverDir) throws Exception {
+        String current = cfg.loaderVersion().isBlank() ? latestLoaderVersion(http, plan, cfg) : cfg.loaderVersion();
+        List<String> ranges = ModCompatibilityAnalyzer.loaderRanges(serverDir, cfg, plan);
+        long rejected = rejections(current, ranges);
+        if (rejected == 0) return current;
+
+        List<String> candidates = new ArrayList<>(List.of(current));
+        candidates.addAll(publishedLoaderVersions(http, plan, cfg.version().mcVersion()));
+        String best = bestLoaderVersion(candidates, ranges);
+        System.out.println("[DrakesLauncher] " + rejected + " mod(s) no aceptan la version " + current + " del cargador: "
+            + (best.equals(current) ? "ninguna publicada sirve a mas mods, se mantiene."
+                : "se usa " + best + " (la rechazan " + rejections(best, ranges) + ")."));
+        return best;
+    }
+
+    /** La version que aceptan mas mods; en empate, la primera de la lista. */
+    static String bestLoaderVersion(List<String> candidates, List<String> ranges) {
+        return candidates.stream().reduce((a, b) -> rejections(b, ranges) < rejections(a, ranges) ? b : a).orElseThrow();
+    }
+
+    private static long rejections(String version, List<String> ranges) {
+        return ranges.stream().filter(r -> !ModCompatibilityAnalyzer.isVersionInRange(version, r)).count();
+    }
+
+    private static List<String> publishedLoaderVersions(HttpClient http, CompatibilityMatrix.SupportPlan plan, String mc) throws Exception {
+        return switch (plan.engine()) {
+            case FABRIC -> fabricVersions(getString(http, FABRIC_LOADERS));
+            case FORGE, CONNECTOR_FORGE_FABRIC -> mavenVersions(getString(http, FORGE_MAVEN + "maven-metadata.xml"), mc + "-");
+            case NEOFORGE, CONNECTOR_NEOFORGE_FABRIC ->
+                mavenVersions(getString(http, neoForgeMaven(mc) + "/maven-metadata.xml"), neoForgePrefix(mc));
+            default -> List.of();
+        };
+    }
+
     /** Version del cargador a instalar cuando loader-version esta vacio; "" si el motor no tiene cargador (Purpur/Paper). */
     private static String latestLoaderVersion(HttpClient http, CompatibilityMatrix.SupportPlan plan, LauncherConfig cfg) throws Exception {
         String mc = cfg.version().mcVersion();
         String version = switch (plan.engine()) {
-            case FABRIC -> pickFabricLoaderVersion(getString(http, "https://meta.fabricmc.net/v2/versions/loader"));
+            case FABRIC -> pickFabricLoaderVersion(getString(http, FABRIC_LOADERS));
             case FORGE, CONNECTOR_FORGE_FABRIC ->
                 pickForgeBuild(getString(http, "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json"), mc);
             case NEOFORGE, CONNECTOR_NEOFORGE_FABRIC ->
@@ -188,7 +229,7 @@ public final class EngineDownloader {
 
     private static Path installForge(HttpClient http, Path engineDir, String mc, String build, String javaBin) throws Exception {
         String fullVer = mc + "-" + build;
-        String url = "https://maven.minecraftforge.net/net/minecraftforge/forge/" + fullVer + "/forge-" + fullVer + "-installer.jar";
+        String url = FORGE_MAVEN + fullVer + "/forge-" + fullVer + "-installer.jar";
         Path installer = engineDir.resolve("forge-" + fullVer + "-installer.jar");
         downloadFile(http, url, installer);
         runInstaller(engineDir, javaBin, installer);
@@ -352,25 +393,30 @@ public final class EngineDownloader {
     }
 
     public static String pickNeoForgeVersion(String mavenMetadataXml, String mcVersion) {
-        // 1.21.1 -> 21.1.x | 26.4 -> 26.4.0.x | 26.1.2 -> 26.1.2.x | 1.20.1 -> 1.20.1-47.1.x (se devuelve 47.1.x)
-        boolean legacy = mcVersion.equals("1.20.1");
-        String prefix = legacy ? "1.20.1-"
-            : mcVersion.startsWith("1.") ? mcVersion.substring(2) + "."
-            : mcVersion.indexOf('.') == mcVersion.lastIndexOf('.') ? mcVersion + ".0." : mcVersion + ".";
-        Matcher m = XML_VERSION.matcher(mavenMetadataXml);
-        String bestStable = null;
-        String bestAny = null;
-        while (m.find()) {
-            String v = m.group(1).trim();
-            if (v.startsWith(prefix)) {
-                bestAny = v;
-                if (!v.contains("-beta") && !v.contains("-alpha") && !v.contains("aprilfools")) {
-                    bestStable = v;
-                }
-            }
-        }
-        String best = bestStable != null ? bestStable : bestAny;
-        return legacy && best != null ? best.substring(prefix.length()) : best;
+        return mavenVersions(mavenMetadataXml, neoForgePrefix(mcVersion)).stream().findFirst().orElse(null);
+    }
+
+    /** 1.21.1 -> 21.1.x | 26.4 -> 26.4.0.x | 26.1.2 -> 26.1.2.x | 1.20.1 -> 1.20.1-47.1.x */
+    private static String neoForgePrefix(String mc) {
+        return mc.equals("1.20.1") ? "1.20.1-"
+            : mc.startsWith("1.") ? mc.substring(2) + "."
+            : mc.indexOf('.') == mc.lastIndexOf('.') ? mc + ".0." : mc + ".";
+    }
+
+    /** Versiones con ese prefijo, estables primero y de nueva a vieja. Un prefijo {@code <mc>-} no es parte de la version y se quita. */
+    static List<String> mavenVersions(String mavenMetadataXml, String prefix) {
+        return XML_VERSION.matcher(mavenMetadataXml).results().map(m -> m.group(1).trim())
+            .filter(v -> v.startsWith(prefix))
+            .map(v -> prefix.endsWith("-") ? v.substring(prefix.length()) : v)
+            .sorted(Comparator.<String, Boolean>comparing(v -> v.contains("-")) // -beta, -alpha
+                .thenComparing((a, b) -> ModCompatibilityAnalyzer.compareVersions(b, a)))
+            .toList();
+    }
+
+    /** Fabric ya publica la lista de nueva a vieja. */
+    static List<String> fabricVersions(String loaderVersionsJson) {
+        return JsonParser.parseString(loaderVersionsJson).getAsJsonArray().asList().stream()
+            .map(el -> el.getAsJsonObject().get("version").getAsString()).toList();
     }
 
     public static ModrinthFile pickModrinthPrimaryFile(String versionsJson, String mcVersion, String loader) {

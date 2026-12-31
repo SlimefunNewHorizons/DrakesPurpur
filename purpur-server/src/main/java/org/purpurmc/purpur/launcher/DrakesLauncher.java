@@ -2,9 +2,11 @@ package org.purpurmc.purpur.launcher;
 
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
@@ -17,10 +19,10 @@ import org.purpurmc.purpur.launcher.ModCompatibilityAnalyzer.Severity;
 /**
  * Punto de entrada del lanzador multi-motor de DrakesPurpur.
  * <p>
- * Con {@code --select-mode} presenta en consola las 7 opciones de cargador y las versiones que
- * existen para cada una. Despues prepara la carpeta del perfil, instala el motor si falta,
- * analiza/mitiga incompatibilidades reales de sus mods y lo arranca. Sin {@code launcher.yml}
- * arranca DrakesPurpur 26.2 nativo sin preguntar.
+ * En el primer arranque (sin {@code launcher.yml}) o con {@code --select-mode} presenta en consola
+ * las 7 opciones de cargador y las versiones que existen para cada una. Despues prepara la carpeta
+ * del perfil, instala el motor si falta, analiza/mitiga incompatibilidades reales de sus mods y lo
+ * arranca. Si nadie responde al primer menu, arranca DrakesPurpur 26.2 nativo sin guardar nada.
  */
 public final class DrakesLauncher {
 
@@ -32,6 +34,8 @@ public final class DrakesLauncher {
         SupportPlan plan,
         AnalysisReport report
     ) {}
+
+    private static final int FIRST_START_WAIT_SECONDS = 60;
 
     private static volatile BootstrapOutcome lastOutcome;
 
@@ -50,7 +54,7 @@ public final class DrakesLauncher {
         }
         BootstrapOutcome outcome = bootstrapFromMain(forceSelect, skipMenu, args);
         if (outcome.continueNativePurpur()) {
-            System.out.println("[DrakesLauncher] El modo nativo 26.2 requiere ejecutar purpur-paperclip-26.2.local-SNAPSHOT.jar con Java 25.");
+            System.out.println("[DrakesLauncher] El modo nativo 26.2 requiere ejecutar el jar purpur-paperclip con Java 25.");
             return;
         }
         if (outcome.exitCode() != 0) {
@@ -59,13 +63,47 @@ public final class DrakesLauncher {
     }
 
     public static BootstrapOutcome bootstrapFromMain(boolean forceSelect, boolean skipMenuArg, String[] rawArgs) {
-        boolean showMenu = forceSelect && !skipMenuArg
-            && System.getProperty("drakes.hybrid.selftest") == null
-            && !Boolean.getBoolean("drakes.launcher.skip");
-        BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
-        BootstrapOutcome outcome = bootstrap(Path.of("."), showMenu, in, System.out, rawArgs);
+        Path baseDir = Path.of(".");
+        boolean skip = skipMenuArg
+            || System.getProperty("drakes.hybrid.selftest") != null
+            || Boolean.getBoolean("drakes.launcher.skip")
+            || (!forceSelect && System.getenv("CI") != null);
+        boolean showMenu = shouldAsk(baseDir, forceSelect, skip);
+        if (showMenu && !forceSelect) {
+            System.out.println("[DrakesLauncher] Primer arranque: elige como iniciar el servidor. Sin respuesta en "
+                + FIRST_START_WAIT_SECONDS + " s arranca 26.2 nativo (--no-launcher-menu evita la espera).");
+        }
+        BufferedReader in = consoleReader(System.in, forceSelect ? 0 : FIRST_START_WAIT_SECONDS * 1000L);
+        BootstrapOutcome outcome = bootstrap(baseDir, showMenu, in, System.out, rawArgs);
         lastOutcome = outcome;
         return outcome;
+    }
+
+    static boolean shouldAsk(Path baseDir, boolean forceSelect, boolean skip) {
+        return !skip && (forceSelect || !Files.exists(baseDir.resolve(LauncherConfig.DEFAULT_PATH)));
+    }
+
+    /** Lector cuya primera linea se espera como mucho {@code firstLineMs} (0 = sin limite): un hosting sin nadie delante no se bloquea. */
+    static BufferedReader consoleReader(InputStream console, long firstLineMs) {
+        return new BufferedReader(new InputStreamReader(console, StandardCharsets.UTF_8)) {
+            private boolean waiting = firstLineMs > 0;
+
+            @Override
+            public String readLine() throws IOException {
+                // se sondea en vez de leer en otro hilo: ese hilo se quedaria con el primer comando de la consola del servidor
+                for (long end = System.nanoTime() + firstLineMs * 1_000_000L; waiting && !ready(); ) {
+                    if (System.nanoTime() >= end) return null;
+                    try {
+                        Thread.sleep(50);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return null;
+                    }
+                }
+                waiting = false;
+                return super.readLine();
+            }
+        };
     }
 
     public static BootstrapOutcome bootstrap(Path baseDir, boolean showMenu, BufferedReader in, PrintStream out,
@@ -83,16 +121,20 @@ public final class DrakesLauncher {
         }
 
         if (showMenu) {
-            cfg = runInteractiveMenu(in, out, cfg);
-            try {
-                cfg.save(cfgPath);
-                out.println("[DrakesLauncher] Configuracion guardada en " + cfgPath);
-            } catch (IOException e) {
-                out.println("[DrakesLauncher] Aviso: no se pudo guardar " + cfgPath + ": " + e.getMessage());
+            LauncherConfig chosen = runInteractiveMenu(in, out, cfg);
+            if (chosen != null) {
+                cfg = chosen;
+                try {
+                    cfg.save(cfgPath);
+                    out.println("[DrakesLauncher] Configuracion guardada en " + cfgPath + ". Usa --select-mode para cambiarla.");
+                } catch (IOException e) {
+                    out.println("[DrakesLauncher] Aviso: no se pudo guardar " + cfgPath + ": " + e.getMessage());
+                }
             }
-        } else if (cfg == null) {
+        }
+        if (cfg == null) {
             cfg = LauncherConfig.defaultNative();
-            out.println("[DrakesLauncher] Sin launcher.yml: perfil nativo 26.2. Usa --select-mode para elegir otro motor.");
+            out.println("[DrakesLauncher] Sin perfil elegido: arranca 26.2 nativo. Usa --select-mode para elegir otro motor.");
         }
 
         SupportPlan plan = CompatibilityMatrix.evaluate(cfg.mode(), cfg.primaryLoader(), cfg.secondaryLoader(), cfg.version());
@@ -192,6 +234,7 @@ public final class DrakesLauncher {
         }
     }
 
+    /** Perfil elegido, o {@code null} si nadie responde (se acaba la espera o la entrada esta cerrada). */
     public static LauncherConfig runInteractiveMenu(BufferedReader in, PrintStream out, LauncherConfig previous) {
         LauncherConfig base = previous != null ? previous : LauncherConfig.defaultNative();
         while (true) {
@@ -205,8 +248,8 @@ public final class DrakesLauncher {
             }
             ServerMode mode = promptMode(in, out);
             if (mode == null) {
-                out.println("[DrakesLauncher] Entrada estandar cerrada (EOF); usando perfil nativo 26.2.");
-                return base;
+                out.println("[DrakesLauncher] Sin respuesta en la consola: no se cambia el perfil.");
+                return null;
             }
 
             ModLoader primary = ModLoader.NONE;

@@ -109,7 +109,8 @@ public record LauncherConfig(
         sb.append("# Para volver a abrir el menu interactivo ejecuta el servidor con --select-mode.\n");
         sb.append("# Opciones de mode: RUST_MODS, FORGE, NEOFORGE, FABRIC, PLUGINS_ONLY, MODS_AND_PLUGINS, DUAL_MOD_LOADERS\n");
         sb.append("# Versiones soportadas: 1.21.1, 1.20.1, 1.12.2, 26.1.2, 1.18.2, 1.19.2, 26.4, 26.2\n");
-        sb.append("# loader-version vacio: instala la ultima y la guarda aqui. Vacialo otra vez para actualizar.\n");
+        sb.append("# loader-version vacio: instala la que aceptan mas mods y la guarda aqui. Vacialo otra vez para actualizar.\n");
+        sb.append("# Si mas adelante algun mod no acepta la guardada, se cambia sola (con auto-download: false no se toca).\n");
         sb.append("mode: ").append(mode.name()).append('\n');
         sb.append("primary-loader: ").append(primaryLoader.id()).append('\n');
         sb.append("secondary-loader: ").append(secondaryLoader.id()).append('\n');

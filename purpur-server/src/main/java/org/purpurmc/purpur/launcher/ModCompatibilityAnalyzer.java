@@ -14,6 +14,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Enumeration;
@@ -45,6 +46,7 @@ public final class ModCompatibilityAnalyzer {
 
     private static final Gson GSON_PRETTY = new GsonBuilder().setPrettyPrinting().create();
     private static final Pattern JVM_CLASS_REF = Pattern.compile("L([a-zA-Z0-9_$/]+);");
+    private static final Pattern TOML_DEPENDENCY = Pattern.compile("\\[\\[dependencies\\.\\s*[\"']?([^\"'\\]]+?)[\"']?\\s*]]");
 
     private static final Set<String> KNOWN_CLIENT_ONLY_IDS = Set.of(
         "sodium", "iris", "optifine", "oculus", "embeddium", "rubidium",
@@ -333,14 +335,14 @@ public final class ModCompatibilityAnalyzer {
                 satisfied.add("sinytra-connector");
             }
         }
-        Set<String> loaderIds = loaderDependencyIds(cfg, plan, allowedLoaders);
+        Set<String> loaderIds = loaderDependencyIds(plan, allowedLoaders);
         for (ModDescriptor m : remainingAfterQuarantine) {
             for (var dep : m.requiredDeps().entrySet()) {
                 String depId = dep.getKey().toLowerCase(Locale.ROOT);
                 if (loaderIds.contains(depId) && !isVersionInRange(cfg.loaderVersion(), dep.getValue())) {
                     findings.add(new Finding(metadataSeverity(cfg, m), m.fileName(), depId, "LOADER_VERSION_MISMATCH",
                         "'" + m.modId() + "' requiere " + dep.getKey() + " " + dep.getValue() + " y esta instalado " + cfg.loaderVersion() + ".",
-                        "Cambia loader-version en drakes-data/launcher.yml (vacio = la ultima) o usa otra version del mod."));
+                        "El lanzador ya usa la version que aceptan mas mods: cambia la version de este mod (con auto-download: false, revisa loader-version)."));
                 }
                 if (depId.startsWith("fabric-")) {
                     if (satisfied.contains("fabric-api") || satisfied.contains("forgified_fabric_api")) {
@@ -415,10 +417,24 @@ public final class ModCompatibilityAnalyzer {
         return cfg.version() == GameVersion.V1_12_2 && m.loader() == ModLoader.FORGE ? Severity.WARNING : Severity.CRITICAL;
     }
 
-    /** Ids con los que un mod declara la version del cargador; vacio si no se conoce la instalada. */
-    private static Set<String> loaderDependencyIds(LauncherConfig cfg, CompatibilityMatrix.SupportPlan plan, Set<ModLoader> allowed) {
+    /** Lo que cada mod de {@code mods/} exige a la version del cargador. */
+    static List<String> loaderRanges(Path serverDir, LauncherConfig cfg, CompatibilityMatrix.SupportPlan plan) throws IOException {
+        Path modsDir = serverDir.resolve("mods");
+        Set<ModLoader> allowed = allowedLoaders(cfg, plan);
+        Set<String> loaderIds = loaderDependencyIds(plan, allowed);
+        if (loaderIds.isEmpty() || !Files.isDirectory(modsDir)) return List.of();
+        try (Stream<Path> files = Files.list(modsDir)) {
+            return files.map(p -> inspectFile(p, allowed)).filter(m -> m != null && allowed.contains(m.loader()))
+                .flatMap(m -> m.requiredDeps().entrySet().stream())
+                .filter(d -> loaderIds.contains(d.getKey().toLowerCase(Locale.ROOT)))
+                .map(Map.Entry::getValue).toList();
+        }
+    }
+
+    /** Ids con los que un mod declara la version del cargador. */
+    private static Set<String> loaderDependencyIds(CompatibilityMatrix.SupportPlan plan, Set<ModLoader> allowed) {
         // La version de Arclight no dice que Forge/Fabric lleva dentro
-        if (cfg.loaderVersion().isBlank() || plan.engine() == CompatibilityMatrix.EngineKind.ARCLIGHT) return Set.of();
+        if (plan.engine() == CompatibilityMatrix.EngineKind.ARCLIGHT) return Set.of();
         boolean fabricOnly = allowed.equals(Set.of(ModLoader.FABRIC));
         return fabricOnly ? Set.of("fabricloader", "fabric-loader") : Set.of("forge", "neoforge");
     }
@@ -597,7 +613,10 @@ public final class ModCompatibilityAnalyzer {
                         mcConstraint = depRange;
                     }
                 }
-                currentSection = line;
+                // El cargador solo lee las dependencias a nombre de un modId del archivo
+                Matcher owner = TOML_DEPENDENCY.matcher(line);
+                boolean ignored = owner.matches() && !owner.group(1).equals(id) && !extraModIds.contains(owner.group(1));
+                currentSection = ignored ? "" : line;
                 depModId = null;
                 depRange = "*";
                 depRequired = false;
@@ -624,7 +643,8 @@ public final class ModCompatibilityAnalyzer {
             } else if (currentSection.startsWith("[[dependencies")) {
                 switch (k) {
                     case "modId" -> depModId = v;
-                    case "versionRange" -> depRange = v;
+                    // Maven: sin corchetes es solo la version recomendada, Forge/NeoForge aceptan cualquiera
+                    case "versionRange" -> depRange = v.startsWith("[") || v.startsWith("(") ? v : "*";
                     case "mandatory" -> depRequired = "true".equalsIgnoreCase(v);
                     case "type" -> {
                         depRequired = "required".equalsIgnoreCase(v);
@@ -960,7 +980,8 @@ public final class ModCompatibilityAnalyzer {
         String r = range.trim();
         String normInstalled = stripMcPrefix(installedVersion.trim());
         if ((r.startsWith("[") || r.startsWith("(")) && (r.endsWith("]") || r.endsWith(")"))) {
-            return matchesMavenModRange(r, normInstalled);
+            // Maven admite varios rangos: (,20],[21.1.200,)
+            return Arrays.stream(r.split("(?<=[\\])])\\s*,\\s*(?=[\\[(])")).anyMatch(part -> matchesMavenModRange(part, normInstalled));
         }
         for (String alt : r.split("\\|\\|")) {
             if (matchesSingleFabricExpr(alt.trim(), normInstalled)) {
@@ -1055,7 +1076,7 @@ public final class ModCompatibilityAnalyzer {
         return true;
     }
 
-    private static int compareVersions(String a, String b) {
+    static int compareVersions(String a, String b) {
         return compareParts(parseParts(a), parseParts(b));
     }
 
