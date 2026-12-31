@@ -83,6 +83,10 @@ public final class HybridAdminMenu {
         return true;
     }
 
+    public static void clearPlayer(UUID uuid) {
+        CONFIRM.remove(uuid);
+    }
+
     static void onClick(InventoryClickEvent e) {
         if (!(e.getWhoClicked() instanceof Player p)) return;
         if (!p.hasPermission("drakes.hybrid.admin")) return;

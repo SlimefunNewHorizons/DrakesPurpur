@@ -1,0 +1,4 @@
+name: PerfBench
+version: 1.0
+main: PerfBench
+api-version: '1.21'

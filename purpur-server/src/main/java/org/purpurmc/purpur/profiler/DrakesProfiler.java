@@ -61,9 +61,10 @@ public final class DrakesProfiler {
 
         try {
             for (World w : Bukkit.getWorlds()) {
-                int chunks = w.getLoadedChunks().length;
-                int entities = w.getEntities().size();
-                int living = (int) w.getEntities().stream().filter(e -> e instanceof LivingEntity).count();
+                int chunks = w.getChunkCount();
+                var all = w.getEntities();
+                int entities = all.size();
+                int living = (int) all.stream().filter(e -> e instanceof LivingEntity).count();
 
                 totalLoadedChunks += chunks;
                 totalEntities += entities;
