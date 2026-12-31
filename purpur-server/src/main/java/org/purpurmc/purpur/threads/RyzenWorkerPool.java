@@ -14,38 +14,59 @@ import java.util.logging.Logger;
 public final class RyzenWorkerPool {
     private static final Logger LOGGER = Logger.getLogger("RyzenWorkerPool");
     private static final AtomicInteger THREAD_COUNTER = new AtomicInteger(1);
-    
-    // Auto-detect high core count, keeping headroom for netty and main thread
-    private static final int PARALLELISM = Math.max(4, Runtime.getRuntime().availableProcessors() - 2);
-    
-    private static final ForkJoinPool POOL = new ForkJoinPool(
-        PARALLELISM,
-        pool -> {
-            ForkJoinWorkerThread worker = ForkJoinPool.defaultForkJoinWorkerThreadFactory.newThread(pool);
-            worker.setName("Drakes-RyzenWorker-" + THREAD_COUNTER.getAndIncrement());
-            worker.setPriority(Thread.NORM_PRIORITY);
-            worker.setDaemon(true);
-            return worker;
-        },
-        (thread, throwable) -> LOGGER.severe("[RyzenWorker] Error no capturado en " + thread.getName() + ": " + throwable.getMessage()),
-        true
-    );
+    /** workers.max-threads: 0 = max(4, nucleos - 2) a prioridad normal; -1 = automatico conservador; >0 = tope fijo. */
+    private static volatile int maxThreads;
+    private static volatile ForkJoinPool pool;
 
     private RyzenWorkerPool() {}
 
+    /** Solo tiene efecto antes del primer uso del pool. */
+    public static void configureMaxThreads(int configured) {
+        maxThreads = configured;
+    }
+
+    /** Tope fijo si {@code configuredMax > 0}; si no, reparto conservador que deja nucleos al hilo principal y a Netty. */
+    public static int computeParallelism(int cpus, int configuredMax) {
+        if (configuredMax > 0) return Math.min(configuredMax, cpus);
+        if (cpus <= 4) return Math.min(2, cpus);
+        return cpus <= 8 ? cpus / 2 : Math.min(8, cpus - 2);
+    }
+
     public static ForkJoinPool getPool() {
-        return POOL;
+        ForkJoinPool p = pool;
+        if (p != null) return p;
+        synchronized (RyzenWorkerPool.class) {
+            if (pool == null) {
+                int priority = maxThreads == 0 ? Thread.NORM_PRIORITY : Thread.NORM_PRIORITY - 1;
+                pool = new ForkJoinPool(
+                    getParallelism(),
+                    fj -> {
+                        ForkJoinWorkerThread worker = ForkJoinPool.defaultForkJoinWorkerThreadFactory.newThread(fj);
+                        worker.setName("Drakes-RyzenWorker-" + THREAD_COUNTER.getAndIncrement());
+                        worker.setPriority(priority);
+                        worker.setDaemon(true);
+                        return worker;
+                    },
+                    (thread, throwable) -> LOGGER.severe("[RyzenWorker] Error no capturado en " + thread.getName() + ": " + throwable.getMessage()),
+                    true
+                );
+            }
+            return pool;
+        }
     }
 
     public static int getParallelism() {
-        return PARALLELISM;
+        ForkJoinPool p = pool;
+        if (p != null) return p.getParallelism();
+        int cpus = Runtime.getRuntime().availableProcessors();
+        return maxThreads == 0 ? Math.max(4, cpus - 2) : computeParallelism(cpus, maxThreads);
     }
 
     public static java.util.concurrent.CompletableFuture<Void> runAsync(Runnable task) {
-        return java.util.concurrent.CompletableFuture.runAsync(task, POOL);
+        return java.util.concurrent.CompletableFuture.runAsync(task, getPool());
     }
 
     public static <T> java.util.concurrent.CompletableFuture<T> supplyAsync(java.util.function.Supplier<T> supplier) {
-        return java.util.concurrent.CompletableFuture.supplyAsync(supplier, POOL);
+        return java.util.concurrent.CompletableFuture.supplyAsync(supplier, getPool());
     }
 }

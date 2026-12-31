@@ -118,6 +118,10 @@ public final class DrakesModalityEngine {
         CURRENT_MODALITY.put(player.getUniqueId(), modality);
     }
 
+    public static void clearPlayer(UUID uuid) {
+        CURRENT_MODALITY.remove(uuid);
+    }
+
     public static String getCurrentModality(UUID uuid) {
         return CURRENT_MODALITY.getOrDefault(uuid, "survival");
     }
