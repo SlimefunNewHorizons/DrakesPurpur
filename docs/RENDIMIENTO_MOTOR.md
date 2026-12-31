@@ -183,5 +183,6 @@ On by default. Applies to `/locate structure` typed by a player and to explorati
 - A map keeps its request in its custom data (`drakes_map_search`) and gets its target while a player carries it, also after a restart.
 - A villager shows the map as out of stock until it has a target. If nothing is in range, the trade is removed the next time it is opened and is not replaced.
 - Functions, command blocks, `execute store` and the console search in place, as in Paper, and can stall the server.
+- Maps are searched off the main thread only when `treasure-maps.find-already-discovered` is `true` for them (Dallas: both). Otherwise the search marks the structure as explored, could not be repeated, and runs in place.
 - A search that fails is retried only after a restart.
 - `async-locator.enabled: false` restores the Paper behaviour. Maps still pending are completed anyway.

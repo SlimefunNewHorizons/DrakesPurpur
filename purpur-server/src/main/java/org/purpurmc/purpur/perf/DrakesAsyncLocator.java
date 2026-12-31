@@ -53,6 +53,8 @@ import org.jspecify.annotations.Nullable;
  * <p>A map keeps its pending search in its custom data and is completed while a player carries it, so it survives
  * restarts and being moved around. A villager shows a pending map as out of stock until it has a target. Functions,
  * command blocks and the console search in place, as in Paper: they need the result at once.
+ * So do maps that must point to unexplored structures ({@code treasure-maps.find-already-discovered: false}), because
+ * that search marks the structure and could not be repeated with the same result.
  * {@code async-locator.enabled: false} in perf.yml does the same for everything.
  */
 public final class DrakesAsyncLocator {
@@ -99,7 +101,7 @@ public final class DrakesAsyncLocator {
 
     /** Fires the event now and hands the result, or the error, to the callback on the main thread. */
     public static void search(
-        final ServerLevel level, final HolderSet<Structure> structures, final BlockPos origin, final int radius, final boolean createReference,
+        final ServerLevel level, final HolderSet<Structure> structures, final BlockPos origin, final int radius,
         final BiConsumer<@Nullable Pair<BlockPos, Holder<Structure>>, @Nullable Throwable> onComplete
     ) {
         final List<org.bukkit.generator.structure.Structure> apiStructures = structures.stream().map(CraftStructure::minecraftHolderToBukkit).toList();
@@ -108,7 +110,7 @@ public final class DrakesAsyncLocator {
             return;
         }
         final StructuresLocateEvent event = new StructuresLocateEvent(
-            level.getWorld(), CraftLocation.toBukkit(origin, level), apiStructures, radius, createReference
+            level.getWorld(), CraftLocation.toBukkit(origin, level), apiStructures, radius, false
         );
         if (!event.callEvent()) {
             onComplete.accept(null, null);
@@ -123,13 +125,13 @@ public final class DrakesAsyncLocator {
         final HolderSet<Structure> wanted = HolderSet.direct(CraftStructure::bukkitToMinecraftHolder, event.getStructures());
         final BlockPos from = CraftLocation.toBlockPos(event.getOrigin());
         final int maxRadius = event.getRadius();
-        final boolean reference = event.shouldFindUnexplored();
+        final boolean unexplored = event.shouldFindUnexplored();
         final MinecraftServer server = level.getServer();
         EXECUTOR.execute(() -> {
             Pair<BlockPos, Holder<Structure>> found = null;
             Throwable error = null;
             try {
-                found = level.getChunkSource().getGenerator().findNearestMapStructure(level, wanted, from, maxRadius, reference);
+                found = level.getChunkSource().getGenerator().findNearestMapStructure(level, wanted, from, maxRadius, unexplored);
             } catch (final Throwable t) {
                 error = t;
                 MinecraftServer.LOGGER.warn("[DrakesAsyncLocator] Structure search failed", t);
@@ -145,7 +147,7 @@ public final class DrakesAsyncLocator {
 
     /** Returns a map without a target yet, whose search has started, or the blank map if there is nothing to search. */
     public static ItemStack createPendingMap(
-        final ItemStack original, final @Nullable Entity holder, final ServerLevel level, final TagKey<Structure> destination, final BlockPos origin, final int radius, final boolean createReference,
+        final ItemStack original, final @Nullable Entity holder, final ServerLevel level, final TagKey<Structure> destination, final BlockPos origin, final int radius,
         final byte zoom, final Holder<MapDecorationType> decoration
     ) {
         final ItemStack map = MapItem.create(level, origin.getX(), origin.getZ(), zoom, true, true);
@@ -156,7 +158,6 @@ public final class DrakesAsyncLocator {
         request.putInt("y", origin.getY());
         request.putInt("z", origin.getZ());
         request.putInt("radius", radius);
-        request.putBoolean("unexplored", createReference);
         CustomData.update(DataComponents.CUSTOM_DATA, map, tag -> tag.put(PENDING, request));
         startMapSearch(level, map.get(DataComponents.MAP_ID), request, holder instanceof AbstractVillager villager ? villager : null);
         final ItemStack result = complete(map, level, null);
@@ -234,7 +235,7 @@ public final class DrakesAsyncLocator {
         }
         final BlockPos origin = new BlockPos(request.getIntOr("x", 0), request.getIntOr("y", 0), request.getIntOr("z", 0));
         final boolean[] returned = new boolean[1];
-        search(level, structures, origin, request.getIntOr("radius", 50), request.getBooleanOr("unexplored", true), (found, error) -> {
+        search(level, structures, origin, request.getIntOr("radius", 50), (found, error) -> {
             if (error != null) return;
             finishMap(level, id, found == null ? null : found.getFirst());
             // an immediate result is used by the caller, which may be building or walking the offers
