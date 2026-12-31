@@ -17,6 +17,7 @@ use std::slice;
 pub mod bitstorage;
 pub mod density;
 pub mod noise;
+pub mod offheap_cache;
 pub mod region;
 
 pub const ABI_VERSION: i32 = 1;
@@ -26,6 +27,7 @@ pub const ERR_ARG: i32 = -2;
 pub const ERR_RANGE: i32 = -3;
 pub const ERR_FORMAT: i32 = -4;
 pub const ERR_PANIC: i32 = -5;
+pub const ERR_NOT_FOUND: i32 = -6;
 
 fn guard(f: impl FnOnce() -> i32) -> i32 {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or(ERR_PANIC)
@@ -138,5 +140,160 @@ pub unsafe extern "C" fn drakes_normal_noise_batch(handle: i64, xyz: *const f64,
         let Some(noise) = density::get(handle) else { return ERR_ARG };
         noise.batch(c, o);
         n as i32
+    })
+}
+
+/// Crea un cache LRU comprimido off-heap acotado por `max_bytes` y `max_entries`.
+/// Devuelve handle > 0 o `ERR_ARG` (< 0).
+#[no_mangle]
+pub extern "C" fn drakes_cache_create(max_bytes: i64, max_entries: i32) -> i64 {
+    match catch_unwind(AssertUnwindSafe(|| {
+        if max_bytes <= 0 || max_entries <= 0 {
+            return ERR_ARG as i64;
+        }
+        offheap_cache::create(max_bytes as usize, max_entries as usize)
+    })) {
+        Ok(v) => v,
+        Err(_) => ERR_PANIC as i64,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn drakes_cache_free(handle: i64) {
+    let _ = catch_unwind(|| offheap_cache::free(handle));
+}
+
+/// Comprime y guarda `data[..len]` bajo la clave `(k0, k1, k2)`. Devuelve bytes comprimidos o `< 0` en error.
+///
+/// # Safety
+/// `data` debe ser valido para `len` lecturas (si `len > 0`).
+#[no_mangle]
+pub unsafe extern "C" fn drakes_cache_put(
+    handle: i64,
+    k0: i64,
+    k1: i64,
+    k2: i64,
+    data: *const u8,
+    len: i32,
+) -> i32 {
+    guard(|| {
+        if len < 0 || len as usize > offheap_cache::MAX_ENTRY_BYTES {
+            return ERR_ARG;
+        }
+        let Some(cache) = offheap_cache::get_handle(handle) else {
+            return ERR_ARG;
+        };
+        let slice = if len == 0 {
+            &[]
+        } else {
+            let Some(s) = rd(data, len as usize) else {
+                return ERR_NULL;
+            };
+            s
+        };
+        let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+        g.put([k0 as u64, k1 as u64, k2 as u64], slice) as i32
+    })
+}
+
+/// Busca `(k0, k1, k2)` y descomprime en `out[..out_cap]`.
+/// Devuelve `raw_len >= 0`, `ERR_NOT_FOUND`, `ERR_RANGE` (escribiendo el tamano requerido en `out_needed`), o `ERR_*`.
+///
+/// # Safety
+/// `out` valido para `out_cap` escrituras (si `out_cap > 0`) y `out_needed` valido o null.
+#[no_mangle]
+pub unsafe extern "C" fn drakes_cache_get(
+    handle: i64,
+    k0: i64,
+    k1: i64,
+    k2: i64,
+    out: *mut u8,
+    out_cap: i32,
+    out_needed: *mut i32,
+) -> i32 {
+    guard(|| {
+        if out_cap < 0 {
+            return ERR_ARG;
+        }
+        let Some(cache) = offheap_cache::get_handle(handle) else {
+            return ERR_ARG;
+        };
+        let buf = if out_cap == 0 {
+            &mut []
+        } else {
+            let Some(b) = wr(out, out_cap as usize) else {
+                return ERR_NULL;
+            };
+            b
+        };
+        let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+        match g.get([k0 as u64, k1 as u64, k2 as u64], buf) {
+            Ok(n) => {
+                if !out_needed.is_null() {
+                    *out_needed = n as i32;
+                }
+                n as i32
+            }
+            Err(offheap_cache::GetErr::NotFound) => ERR_NOT_FOUND,
+            Err(offheap_cache::GetErr::TooSmall(need)) => {
+                if !out_needed.is_null() {
+                    *out_needed = need as i32;
+                }
+                ERR_RANGE
+            }
+            Err(offheap_cache::GetErr::Format) => ERR_FORMAT,
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn drakes_cache_remove(handle: i64, k0: i64, k1: i64, k2: i64) -> i32 {
+    guard(|| {
+        let Some(cache) = offheap_cache::get_handle(handle) else {
+            return ERR_ARG;
+        };
+        let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+        i32::from(g.remove([k0 as u64, k1 as u64, k2 as u64]))
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn drakes_cache_remove_by_prefix(handle: i64, k0: i64, k1: i64) -> i32 {
+    guard(|| {
+        let Some(cache) = offheap_cache::get_handle(handle) else {
+            return ERR_ARG;
+        };
+        let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+        g.remove_by_prefix(k0 as u64, k1 as u64) as i32
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn drakes_cache_clear(handle: i64) -> i32 {
+    guard(|| {
+        let Some(cache) = offheap_cache::get_handle(handle) else {
+            return ERR_ARG;
+        };
+        let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+        g.clear() as i32
+    })
+}
+
+/// Escribe `[entries, used_bytes, raw_bytes, hits, misses, puts, evictions, invalidations]` en `out` (8 x i64).
+///
+/// # Safety
+/// `out` debe ser valido para 8 escrituras de `i64`.
+#[no_mangle]
+pub unsafe extern "C" fn drakes_cache_stats(handle: i64, out: *mut i64) -> i32 {
+    guard(|| {
+        let Some(cache) = offheap_cache::get_handle(handle) else {
+            return ERR_ARG;
+        };
+        let Some(o) = wr(out, 8) else {
+            return ERR_NULL;
+        };
+        let st = cache.lock().unwrap_or_else(|e| e.into_inner()).stats();
+        o.copy_from_slice(&st);
+        8
     })
 }

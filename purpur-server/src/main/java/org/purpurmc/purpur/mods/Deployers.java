@@ -23,6 +23,7 @@ import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.BucketItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.phys.AABB;
@@ -34,16 +35,19 @@ import net.minecraft.world.phys.Vec3;
  * Create). Romper y colocar van por {@code ServerPlayerGameMode}, como un jugador: en el fork se disparan los eventos
  * de Bukkit. La lógica del desplegador (cuándo, con qué, qué hacer con lo que sobra) vive en el mod Rust.
  */
-final class Deployers {
+public final class Deployers {
     private static final GameProfile NOBODY =
         new GameProfile(UUID.nameUUIDFromBytes("drakes-deployer".getBytes(StandardCharsets.UTF_8)), "[Desplegador]");
-    /** Rotura en curso por desplegador: bloque y progreso (0..1), como {@code blockBreakingProgress}. */
-    private static final Map<String, Object[]> BREAKING = new HashMap<>();
+    /** Rotura en curso por desplegador, como {@code blockBreakingProgress}. */
+    private static final Map<String, Breaking> BREAKING = new HashMap<>();
+
+    /** Bloque a medio romper, progreso (0..1) y el id con que se mandaron sus grietas. */
+    private record Breaking(BlockPos at, float progress, int id) {}
 
     private Deployers() {}
 
     /** Jugador falso con el perfil del dueño (o uno fijo si no hay o no se conoce). */
-    static ServerPlayer player(ServerLevel level, String owner) {
+    public static ServerPlayer player(ServerLevel level, String owner) {
         GameProfile profile = owner == null || owner.isEmpty() ? NOBODY
             : level.getServer().services().nameToIdCache().get(owner).map(n -> new GameProfile(n.id(), n.name())).orElse(NOBODY);
         // Paper no trae jugadores falsos: uno por perfil y mundo, fuera de la lista de jugadores, con una conexión sin canal
@@ -59,8 +63,26 @@ final class Deployers {
 
     private static final Map<String, ServerPlayer> FAKES = new HashMap<>();
 
-    static void forget(String key) {
-        BREAKING.remove(key);
+    /** Olvida lo que ese desplegador tenía a medio romper y borra sus grietas. */
+    public static void forget(Level level, String key) {
+        Breaking b = BREAKING.remove(key);
+        if (b != null && level instanceof ServerLevel sl) {
+            sl.destroyBlockProgress(b.id(), b.at(), -1);
+        }
+    }
+
+    /** ¿Ese desplegador tiene un bloque a medio romper? */
+    public static boolean breaking(String key) {
+        return BREAKING.containsKey(key);
+    }
+
+    /** {@code shouldActivate}: no, si el bloque ya es el de la mano o el fluido ya es el de su cubo. */
+    public static boolean activates(ServerLevel level, BlockPos at, ItemStack held) {
+        if (held.getItem() instanceof BlockItem bi && level.getBlockState(at).getBlock() == bi.getBlock()) {
+            return false;
+        }
+        return !(held.getItem() instanceof BucketItem bucket && bucket.getContent() != Fluids.EMPTY
+            && level.getFluidState(at).getType() == bucket.getContent());
     }
 
     /** Pone al jugador falso con los ojos en {@code eye} y mirando según {@code yaw} y {@code pitch} (los calcula el mod). */
@@ -73,23 +95,15 @@ final class Deployers {
 
     /** {@code shouldActivate} y el alcance de la mano de {@code DeployerBlockEntity.start()}. */
     static JsonObject check(ServerLevel level, BlockPos at, Vec3 from, Vec3 to, ItemStack held, ServerPlayer p) {
-        boolean ok = true;
-        if (held.getItem() instanceof BlockItem bi && level.getBlockState(at).getBlock() == bi.getBlock()) {
-            ok = false;
-        }
-        if (held.getItem() instanceof BucketItem bucket && bucket.getContent() != Fluids.EMPTY
-            && level.getFluidState(at).getType() == bucket.getContent()) {
-            ok = false;
-        }
         BlockHitResult r = level.clip(new ClipContext(from, to, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, p));
         JsonObject o = new JsonObject();
-        o.addProperty("ok", ok);
+        o.addProperty("ok", activates(level, at, held));
         o.addProperty("reach", 0.5f + Math.min((float) r.getLocation().subtract(from).length(), 0.75f));
         return o;
     }
 
     /** Clic derecho ({@code punch} = izquierdo) en {@code at}; responde la mano y el resto del inventario. */
-    static JsonObject deploy(ServerLevel level, BlockPos at, Direction face, ItemStack held, boolean punch,
+    public static JsonObject deploy(ServerLevel level, BlockPos at, Direction face, ItemStack held, boolean punch,
             Vec3 from, Vec3 to, float yaw, float pitch, ServerPlayer p, String key) {
         p.getInventory().clearContent();
         p.setItemInHand(InteractionHand.MAIN_HAND, held);
@@ -147,27 +161,26 @@ final class Deployers {
         BlockState state = level.getBlockState(at);
         if (punch) {
             if (state.getShape(level, at).isEmpty()) {
-                BREAKING.remove(key);
+                forget(level, key);
                 return;
             }
             state.attack(level, at, p);
             if (stack.isEmpty()) {
                 return;
             }
-            Object[] prev = BREAKING.get(key);
-            float before = prev != null && at.equals(prev[0]) ? (float) prev[1] : 0;
+            Breaking prev = BREAKING.get(key);
+            float before = prev != null && at.equals(prev.at()) ? prev.progress() : 0;
             float progress = before + state.getDestroyProgress(p, level, at) * 16;
             if (progress >= 1) {
                 p.gameMode.destroyBlock(at);
-                level.destroyBlockProgress(p.getId(), at, -1);
-                BREAKING.remove(key);
-            } else if (progress <= 0) {
-                BREAKING.remove(key);
+                forget(level, key);
+            } else if (progress <= before) { // este golpe no le hizo nada
+                forget(level, key);
             } else {
                 if ((int) (before * 10) != (int) (progress * 10)) {
                     level.destroyBlockProgress(p.getId(), at, (int) (progress * 10));
                 }
-                BREAKING.put(key, new Object[] {at.immutable(), progress});
+                BREAKING.put(key, new Breaking(at.immutable(), progress, p.getId()));
             }
             return;
         }

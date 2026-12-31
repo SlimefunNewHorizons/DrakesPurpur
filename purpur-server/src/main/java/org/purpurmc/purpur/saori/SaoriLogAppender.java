@@ -27,6 +27,7 @@ final class SaoriLogAppender extends AbstractAppender {
 
     @Override
     public void append(LogEvent e) {
+        if (!SaoriKernelSocket.isEnabled()) return;
         try {
             String logger = e.getLoggerName();
             if (logger != null && (logger.startsWith("Saori") || logger.equals("SaoriLink"))) return; // anti-bucle

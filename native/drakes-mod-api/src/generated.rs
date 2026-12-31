@@ -149,10 +149,26 @@ pub fn resources(blocks: &[BlockDef], items: &[ItemDef], mod_assets: &BTreeMap<S
     out
 }
 
+/// Suma los textos propios (`ns` -> clave -> texto) a `assets/{ns}/lang/{en_us,es_es}.json`, junto a los nombres.
+pub fn add_texts(out: &mut BTreeMap<String, String>, texts: &BTreeMap<String, BTreeMap<String, String>>) {
+    for (ns, keys) in texts {
+        for code in ["en_us", "es_es"] {
+            let path = format!("assets/{ns}/lang/{code}.json");
+            let mut lang: serde_json::Map<String, Value> =
+                out.get(&path).and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
+            for (k, v) in keys {
+                lang.insert(k.clone(), v.clone().into());
+            }
+            out.insert(path, Value::Object(lang).to_string());
+        }
+    }
+}
+
 /// Data pack: loot table de cada bloque (suelta su ítem) y las recetas del mod.
 pub fn data(blocks: &[BlockDef], recipes: &[RecipeDef], mod_id: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    for b in blocks {
+    // Sin tabla, el bloque no suelta nada; 26.2 rechaza una tabla con `minecraft:air`.
+    for b in blocks.iter().filter(|b| b.item != "minecraft:air") {
         let loot = json!({"type": "minecraft:block", "pools": [{"rolls": 1,
             "entries": [{"type": "minecraft:item", "name": b.item}],
             "conditions": [{"condition": "minecraft:survives_explosion"}]}]});
@@ -269,6 +285,9 @@ mod tests {
         let d = data(&[block("t:a", "t:a", None, None)], &[rec], "t");
         assert!(d["data/t/loot_table/blocks/a.json"].contains("\"t:a\""));
         assert!(d.contains_key("data/drakes_rust_loader/recipe/t_0.json"));
+        // Un bloque que no suelta nada no lleva tabla (26.2 rechaza `minecraft:air` en una).
+        let d = data(&[block("t:b", "minecraft:air", None, None)], &[], "t");
+        assert!(!d.contains_key("data/t/loot_table/blocks/b.json"), "{d:?}");
     }
 
     #[test]
@@ -296,6 +315,22 @@ mod tests {
         for code in ["es_es", "en_us"] {
             let v = j(&res[&format!("assets/t/lang/{code}.json")]);
             assert_eq!(v["item.t.g"], "Engranaje pequeño");
+        }
+    }
+
+    #[test]
+    fn add_texts_merges_with_names() {
+        let mut res = resources(&[], &[item("t:g", "G", "t:item/g")], &BTreeMap::new());
+        let texts = BTreeMap::from([
+            ("t".to_owned(), BTreeMap::from([("death.attack.t.x".to_owned(), "%1$s fue empalado".to_owned())])),
+            ("u".to_owned(), BTreeMap::from([("k".to_owned(), "v".to_owned())])),
+        ]);
+        add_texts(&mut res, &texts);
+        for code in ["es_es", "en_us"] {
+            let v = j(&res[&format!("assets/t/lang/{code}.json")]);
+            assert_eq!(v["item.t.g"], "G");
+            assert_eq!(v["death.attack.t.x"], "%1$s fue empalado");
+            assert_eq!(j(&res[&format!("assets/u/lang/{code}.json")])["k"], "v");
         }
     }
 }

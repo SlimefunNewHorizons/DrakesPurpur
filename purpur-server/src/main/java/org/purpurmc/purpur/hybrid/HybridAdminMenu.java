@@ -83,6 +83,19 @@ public final class HybridAdminMenu {
         return true;
     }
 
+    public static void clearPlayer(UUID uuid) {
+        if (uuid != null) {
+            CONFIRM.remove(uuid);
+        }
+    }
+
+    public static int pruneExpiredConfirmations() {
+        long now = System.currentTimeMillis();
+        int before = CONFIRM.size();
+        CONFIRM.entrySet().removeIf(e -> now - e.getValue()[1] > 5000L);
+        return Math.max(0, before - CONFIRM.size());
+    }
+
     static void onClick(InventoryClickEvent e) {
         if (!(e.getWhoClicked() instanceof Player p)) return;
         if (!p.hasPermission("drakes.hybrid.admin")) return;

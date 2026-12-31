@@ -2,6 +2,7 @@
 package org.purpurmc.purpur.mods.contraption;
 
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
 import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.storage.ValueOutput;
 
@@ -32,6 +33,29 @@ public final class ContraptionState {
     public long lastAssemble = Long.MIN_VALUE / 2;
     /** Última posición del pistón que el host ya revisó contra el mundo (NaN = ninguna). No se guarda ni viaja. */
     public float checked = Float.NaN;
+    /** Un actor la frenó ({@code Contraption.stalled}): va al cliente con la pose (el taladro gira más rápido), no al disco. */
+    public boolean stalled;
+
+    private CompoundTag measured;
+    private double radius;
+
+    /**
+     * Distancia del centro del origen al bloque más lejano de {@link #structure}, más 1 (cubre la esquina del bloque). Se
+     * mide de nuevo cuando cambia la estructura; no se guarda ni viaja.
+     */
+    public double radius() {
+        if (measured != structure) {
+            measured = structure;
+            double max = 0;
+            ListTag blocks = structure == null ? new ListTag() : structure.getListOrEmpty("blocks");
+            for (int i = 0; i < blocks.size(); i++) {
+                int[] p = blocks.getCompoundOrEmpty(i).getIntArray("pos").orElse(new int[3]);
+                max = Math.max(max, Math.sqrt((double) p[0] * p[0] + (double) p[1] * p[1] + (double) p[2] * p[2]));
+            }
+            radius = max + 1;
+        }
+        return radius;
+    }
 
     /** Pose {@code {offset, angle}} en el tiempo del juego {@code time}: el valor de la pista de ese tick. */
     public float[] pose(long time) {
@@ -50,6 +74,7 @@ public final class ContraptionState {
         track = new float[0];
         angleTrack = new float[0];
         checked = Float.NaN;
+        stalled = false;
     }
 
     public void load(ValueInput in) {
@@ -68,6 +93,7 @@ public final class ContraptionState {
         angleTrack = floats(t.getStringOr("angle_track", ""));
         trackStart = t.getLongOr("track_start", 0);
         lastAssemble = t.getLongOr("last_assemble", Long.MIN_VALUE / 2);
+        stalled = t.getBooleanOr("stalled", false);
     }
 
     /** {@code full == false} para el cliente: sin la estructura ni la espera de armado. */
@@ -87,6 +113,7 @@ public final class ContraptionState {
         t.putString("angle_track", text(angleTrack));
         t.putLong("track_start", trackStart);
         if (full) t.putLong("last_assemble", lastAssemble);
+        else if (stalled) t.putBoolean("stalled", true);
         out.store("drakes_contraption", CompoundTag.CODEC, t);
     }
 

@@ -20,13 +20,27 @@ public record ModRegistry(List<BlockDef> blocks, List<ItemDef> items, List<JsonO
     /**
      * Reglas de contrapción (ids o etiquetas {@code #ns:tag}) y límites; {@code contraption()} es null si el mod no las registró.
      * {@code sails}: bloques que cuentan como vela del molino; {@code sideAttached}: pegados a los vecinos de las caras cuyo eje
-     * no es el de su {@code FACING}; {@code minSails}: velas que necesita un molino para armar.
+     * no es el de su {@code FACING}; {@code minSails}: velas que necesita un molino para armar; {@code contacts}: bloques que
+     * cuentan como contacto del ascensor si su {@code FACING} es horizontal; {@code actors}: id del bloque -> qué hace
+     * montado (por ahora {@code "drill"}).
      */
     public record ContraptionRules(List<String> immovable, List<String> fragile, int maxBlocks, int maxPoles, int maxLine, List<String> hanging,
-            List<String> sails, List<String> sideAttached, int minSails) {
+            List<String> sails, List<String> sideAttached, int minSails, List<String> contacts, Map<String, String> actors) {
+        /** Reglas sin actores (las de la parte 2 del hito 7). */
+        public ContraptionRules(List<String> immovable, List<String> fragile, int maxBlocks, int maxPoles, int maxLine, List<String> hanging,
+                List<String> sails, List<String> sideAttached, int minSails, List<String> contacts) {
+            this(immovable, fragile, maxBlocks, maxPoles, maxLine, hanging, sails, sideAttached, minSails, contacts, Map.of());
+        }
+
         /** Reglas sin velas (las de la etapa 2). */
         public ContraptionRules(List<String> immovable, List<String> fragile, int maxBlocks, int maxPoles, int maxLine, List<String> hanging) {
             this(immovable, fragile, maxBlocks, maxPoles, maxLine, hanging, List.of(), List.of(), 0);
+        }
+
+        /** Reglas sin contactos (las de la etapa 3). */
+        public ContraptionRules(List<String> immovable, List<String> fragile, int maxBlocks, int maxPoles, int maxLine, List<String> hanging,
+                List<String> sails, List<String> sideAttached, int minSails) {
+            this(immovable, fragile, maxBlocks, maxPoles, maxLine, hanging, sails, sideAttached, minSails, List.of());
         }
     }
 
@@ -34,9 +48,10 @@ public record ModRegistry(List<BlockDef> blocks, List<ItemDef> items, List<JsonO
      * {@code model}: modelo fijo; {@code rotorModel}: modelo que gira (cualquiera puede ser null).
      * {@code shape}: cajas de colisión {x0,y0,z0,x1,y1,z1} en píxeles con +Y = orientación; vacío = cubo completo.
      * {@code modelFacing}: hacia dónde mira el modelo fijo tal como viene (null = arriba).
+     * {@code rotorPivot}: pivote del rotor en px {x,y,z} (gira sobre −X por ahí, como la hoja de la cosechadora), o null.
      */
     public record BlockDef(String id, String item, String model, String rotorModel, boolean sensesFluid, List<float[]> shape,
-            boolean sensesRedstone, String modelFacing, List<Part> parts, ValueDef value, String cog) {}
+            boolean sensesRedstone, String modelFacing, List<Part> parts, ValueDef value, String cog, float[] rotorPivot) {}
 
     /** Tablero de valores del bloque (como {@code ValueSettingsBoard} de Create), o null. */
     public record ValueDef(String label, List<String> rows, int max, int milestone) {}
@@ -59,9 +74,20 @@ public record ModRegistry(List<BlockDef> blocks, List<ItemDef> items, List<JsonO
         return out;
     }
 
+    /** El pivote solo si son 3 valores. */
+    private static float[] pivot(float[] p) {
+        return p != null && p.length == 3 ? p : null;
+    }
+
     /** {@code head}: se pone en la cabeza (gafas); {@code tool}: agachado también hace clic en bloques (llave). */
     /** {@code selects}: ids de bloque que el ítem marca en vez de usarse (el brazo de Create); vacío = ninguno. */
-    public record ItemDef(String id, String name, String model, boolean head, boolean tool, List<String> selects) {}
+    /** {@code glue}: pega cajas para las contrapciones (el pegamento de Create); {@code durability}: usos, 0 = sin desgaste. */
+    public record ItemDef(String id, String name, String model, boolean head, boolean tool, List<String> selects, boolean glue,
+            int durability) {
+        public ItemDef(String id, String name, String model, boolean head, boolean tool, List<String> selects) {
+            this(id, name, model, head, tool, selects, false, 0);
+        }
+    }
 
     public static ModRegistry fromJson(JsonObject ok) {
         List<BlockDef> blocks = new ArrayList<>();
@@ -95,7 +121,8 @@ public record ModRegistry(List<BlockDef> blocks, List<ItemDef> items, List<JsonO
             }
             blocks.add(new BlockDef(str(o, "id"), str(o, "item"), str(o, "model"), str(o, "rotor_model"),
                 o.has("senses_fluid") && o.get("senses_fluid").getAsBoolean(), List.copyOf(shape),
-                o.has("senses_redstone") && o.get("senses_redstone").getAsBoolean(), str(o, "model_facing"), List.copyOf(parts), value, str(o, "cog")));
+                o.has("senses_redstone") && o.get("senses_redstone").getAsBoolean(), str(o, "model_facing"), List.copyOf(parts), value, str(o, "cog"),
+                pivot(floats(o, "rotor_pivot"))));
         }
         List<ItemDef> items = new ArrayList<>();
         for (JsonElement e : array(ok, "items")) {
@@ -105,7 +132,8 @@ public record ModRegistry(List<BlockDef> blocks, List<ItemDef> items, List<JsonO
                 selects.add(s.getAsString());
             }
             items.add(new ItemDef(str(o, "id"), str(o, "name"), str(o, "model"),
-                o.has("head") && o.get("head").getAsBoolean(), o.has("tool") && o.get("tool").getAsBoolean(), List.copyOf(selects)));
+                o.has("head") && o.get("head").getAsBoolean(), o.has("tool") && o.get("tool").getAsBoolean(), List.copyOf(selects),
+                o.has("glue") && o.get("glue").getAsBoolean(), o.has("durability") ? o.get("durability").getAsInt() : 0));
         }
         List<JsonObject> recipes = new ArrayList<>();
         for (JsonElement e : array(ok, "recipes")) {
@@ -122,7 +150,8 @@ public record ModRegistry(List<BlockDef> blocks, List<ItemDef> items, List<JsonO
             JsonObject c = ok.getAsJsonObject("contraption");
             rules = new ContraptionRules(strings(c, "immovable"), strings(c, "fragile"),
                 c.get("max_blocks").getAsInt(), c.get("max_poles").getAsInt(), c.get("max_line").getAsInt(), strings(c, "hanging"),
-                strings(c, "sails"), strings(c, "side_attached"), c.has("min_sails") ? c.get("min_sails").getAsInt() : 0);
+                strings(c, "sails"), strings(c, "side_attached"), c.has("min_sails") ? c.get("min_sails").getAsInt() : 0,
+                strings(c, "contacts"), stringMap(c, "actors"));
         }
         return new ModRegistry(List.copyOf(blocks), List.copyOf(items), List.copyOf(recipes), assets, texts(ok, "generated"), texts(ok, "data"), rules);
     }
@@ -136,6 +165,17 @@ public record ModRegistry(List<BlockDef> blocks, List<ItemDef> items, List<JsonO
             }
         }
         return out;
+    }
+
+    /** Objeto de textos; vacío si falta la clave. */
+    private static Map<String, String> stringMap(JsonObject o, String key) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (o.has(key) && o.get(key).isJsonObject()) {
+            for (Map.Entry<String, JsonElement> e : o.getAsJsonObject(key).entrySet()) {
+                out.put(e.getKey(), e.getValue().getAsString());
+            }
+        }
+        return Map.copyOf(out);
     }
 
     private static List<String> strings(JsonObject o, String key) {

@@ -1,10 +1,6 @@
 package org.purpurmc.purpur.modalities;
 
-import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
-import java.sql.ResultSet;
-import java.sql.Statement;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -12,6 +8,7 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
+import org.purpurmc.purpur.storage.DrakesDb;
 
 /**
  * DrakesModalityEngine — Kernel-level Modality & Inventory Isolation.
@@ -36,27 +33,27 @@ public final class DrakesModalityEngine {
     private DrakesModalityEngine() {}
 
     public static void initialize() {
+        DrakesDb db = DrakesDb.get();
+        if (db == null) {
+            LOGGER.log(Level.WARNING, "[ModalityEngine] DrakesDb no disponible; persistencia desactivada.");
+            return;
+        }
         try {
-            Class.forName("org.sqlite.JDBC");
-            try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + DB_PATH);
-                 Statement stmt = conn.createStatement()) {
-                stmt.execute("PRAGMA journal_mode = WAL;");
-                stmt.execute("PRAGMA synchronous = NORMAL;");
-                stmt.execute("CREATE TABLE IF NOT EXISTS modality_snapshots ("
-                    + "uuid TEXT NOT NULL, "
-                    + "modality TEXT NOT NULL, "
-                    + "inventory_blob BLOB, "
-                    + "ender_chest_blob BLOB, "
-                    + "experience INTEGER NOT NULL DEFAULT 0, "
-                    + "health REAL NOT NULL DEFAULT 20.0, "
-                    + "food_level INTEGER NOT NULL DEFAULT 20, "
-                    + "updated_at INTEGER NOT NULL, "
-                    + "PRIMARY KEY (uuid, modality));");
-            }
+            db.execNow("CREATE TABLE IF NOT EXISTS modality_snapshots ("
+                + "uuid TEXT NOT NULL, "
+                + "modality TEXT NOT NULL, "
+                + "inventory_blob BLOB, "
+                + "ender_chest_blob BLOB, "
+                + "experience INTEGER NOT NULL DEFAULT 0, "
+                + "health REAL NOT NULL DEFAULT 20.0, "
+                + "food_level INTEGER NOT NULL DEFAULT 20, "
+                + "updated_at INTEGER NOT NULL, "
+                + "PRIMARY KEY (uuid, modality));");
+            DrakesDb.importLegacyTable(DB_PATH, "modality_snapshots");
             initialized = true;
-            LOGGER.info("[ModalityEngine] Kernel Modality Separation active. Database: " + DB_PATH);
+            LOGGER.info("[ModalityEngine] Kernel Modality Separation active (tabla modality_snapshots en DrakesDb).");
         } catch (Throwable t) {
-            LOGGER.log(Level.WARNING, "[ModalityEngine] Failed to initialize SQLite DB: " + t.getMessage());
+            LOGGER.log(Level.WARNING, "[ModalityEngine] Failed to initialize SQLite table: " + t.getMessage());
         }
     }
 
@@ -87,28 +84,27 @@ public final class DrakesModalityEngine {
     }
 
     public static void saveSnapshot(Player player, String modality) {
-        // Asynchronous snapshot commit into SQLite WAL
+        DrakesDb db = DrakesDb.get();
+        if (db == null || player == null) return;
         UUID uuid = player.getUniqueId();
         int exp = player.getTotalExperience();
         double health = player.getHealth();
         int food = player.getFoodLevel();
+        long now = System.currentTimeMillis();
 
-        org.purpurmc.purpur.threads.RyzenWorkerPool.runAsync(() -> {
-            try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + DB_PATH);
-                 PreparedStatement ps = conn.prepareStatement(
-                     "INSERT INTO modality_snapshots (uuid, modality, experience, health, food_level, updated_at) "
-                     + "VALUES (?, ?, ?, ?, ?, ?) "
-                     + "ON CONFLICT(uuid, modality) DO UPDATE SET "
-                     + "experience = excluded.experience, health = excluded.health, food_level = excluded.food_level, updated_at = excluded.updated_at;")) {
+        db.write(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(
+                "INSERT INTO modality_snapshots (uuid, modality, experience, health, food_level, updated_at) "
+                + "VALUES (?, ?, ?, ?, ?, ?) "
+                + "ON CONFLICT(uuid, modality) DO UPDATE SET "
+                + "experience = excluded.experience, health = excluded.health, food_level = excluded.food_level, updated_at = excluded.updated_at;")) {
                 ps.setString(1, uuid.toString());
                 ps.setString(2, modality);
                 ps.setInt(3, exp);
                 ps.setDouble(4, health);
                 ps.setInt(5, food);
-                ps.setLong(6, System.currentTimeMillis());
+                ps.setLong(6, now);
                 ps.executeUpdate();
-            } catch (Throwable t) {
-                LOGGER.warning("[ModalityEngine] Error saving modality state: " + t.getMessage());
             }
         });
     }
@@ -116,6 +112,12 @@ public final class DrakesModalityEngine {
     public static void restoreSnapshot(Player player, String modality) {
         // Loads snapshot data for target modality
         CURRENT_MODALITY.put(player.getUniqueId(), modality);
+    }
+
+    public static void clearPlayer(UUID uuid) {
+        if (uuid != null) {
+            CURRENT_MODALITY.remove(uuid);
+        }
     }
 
     public static String getCurrentModality(UUID uuid) {

@@ -40,11 +40,22 @@ public final class SaoriLink {
     private static final Logger LOGGER = Logger.getLogger("SaoriLink");
     private static final PlainTextComponentSerializer PLAIN = PlainTextComponentSerializer.plainText();
     private static final Map<String, Long> ASK_COOLDOWN = new ConcurrentHashMap<>();
-    private static final ExecutorService ASK_POOL = Executors.newFixedThreadPool(2, r -> {
-        Thread t = new Thread(r, "Saori-Ask");
-        t.setDaemon(true);
-        return t;
-    });
+    private static volatile ExecutorService askPool;
+
+    private static ExecutorService askPool() {
+        ExecutorService p = askPool;
+        if (p != null) return p;
+        synchronized (SaoriLink.class) {
+            if (askPool == null) {
+                askPool = Executors.newFixedThreadPool(2, r -> {
+                    Thread t = new Thread(r, "Saori-Ask");
+                    t.setDaemon(true);
+                    return t;
+                });
+            }
+            return askPool;
+        }
+    }
 
     private static volatile SaoriConfig cfg = new SaoriConfig();
     private static SaoriLogAppender appender;
@@ -214,7 +225,7 @@ public final class SaoriLink {
             return;
         }
         if (ASK_COOLDOWN.size() > 500) ASK_COOLDOWN.clear();
-        ASK_POOL.execute(() -> {
+        askPool().execute(() -> {
             String reply;
             try {
                 JsonObject o = new JsonObject();
@@ -246,7 +257,7 @@ public final class SaoriLink {
                     sender.sendMessage("[SAORI] desactivada: " + cfg.tokenProblem);
                     return;
                 }
-                ASK_POOL.execute(() -> {
+                askPool().execute(() -> {
                     String res;
                     try {
                         JsonObject ev = new JsonObject();

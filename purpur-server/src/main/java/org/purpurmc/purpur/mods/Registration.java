@@ -58,6 +58,10 @@ public final class Registration {
                     state.initCache();
                 }
                 MOD_BLOCKS.add(block);
+                String actor = r.contraption() == null ? null : r.contraption().actors().get(b.id());
+                if (actor != null) {
+                    org.purpurmc.purpur.mods.contraption.Actors.KINDS.put(block, actor);
+                }
                 // BlockItem solo para el ítem con el id del bloque (la cinta suelta el conector, que no la coloca).
                 byItem.put(b.id(), block);
             }
@@ -74,8 +78,14 @@ public final class Registration {
                     props.component(DataComponents.EQUIPPABLE,
                         net.minecraft.world.item.equipment.Equippable.builder(net.minecraft.world.entity.EquipmentSlot.HEAD).build());
                 }
+                if (i.durability() > 0) {
+                    props.durability(i.durability());
+                }
                 Item item = Registry.register(BuiltInRegistries.ITEM, key,
                     block != null ? new BlockItem(block, props) : i.tool() ? new RustToolItem(props) : new Item(props));
+                if (i.glue()) {
+                    org.purpurmc.purpur.mods.contraption.Glue.ITEMS.add(item);
+                }
                 if (item instanceof BlockItem bi) {
                     bi.registerBlocks(Item.BY_BLOCK, bi);
                 }

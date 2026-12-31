@@ -61,9 +61,16 @@ public final class DrakesProfiler {
 
         try {
             for (World w : Bukkit.getWorlds()) {
-                int chunks = w.getLoadedChunks().length;
-                int entities = w.getEntities().size();
-                int living = (int) w.getEntities().stream().filter(e -> e instanceof LivingEntity).count();
+                int chunks = w.getChunkCount();
+                int entities = w.getEntityCount();
+                int living = 0;
+                if (w instanceof org.bukkit.craftbukkit.CraftWorld cw) {
+                    for (net.minecraft.world.entity.Entity e : io.papermc.paper.FeatureHooks.getAllEntities(cw.getHandle())) {
+                        if (e instanceof net.minecraft.world.entity.LivingEntity) living++;
+                    }
+                } else {
+                    living = w.getLivingEntities().size();
+                }
 
                 totalLoadedChunks += chunks;
                 totalEntities += entities;
@@ -120,7 +127,8 @@ public final class DrakesProfiler {
             w.write("| **CPU Architecture** | " + s.cpuModel() + " |\n");
             w.write("| **Available Cores / Threads** | " + s.cores() + " cores |\n");
             w.write("| **System Load Average** | " + String.format("%.2f", s.systemLoad()) + " |\n");
-            w.write("| **JVM Heap Memory** | " + s.usedRamMb() + " MB / " + s.maxRamMb() + " MB (" + (s.usedRamMb() * 100 / s.maxRamMb()) + "%) |\n");
+            long pct = s.maxRamMb() > 0 ? (s.usedRamMb() * 100 / s.maxRamMb()) : 0;
+            w.write("| **JVM Heap Memory** | " + s.usedRamMb() + " MB / " + s.maxRamMb() + " MB (" + pct + "%) |\n");
             w.write("| **Garbage Collections** | " + s.gcCount() + " runs (" + s.gcTimeMs() + " ms total pause) |\n\n");
 
             w.write("## 🌍 Worlds, Chunks & Entities\n");
