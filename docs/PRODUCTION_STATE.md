@@ -11,7 +11,7 @@ Last checked: 2027-01-02.
 - Build: workflow `monolito.yml` with `build_number=148` and `bundle=0`, `purpur-bundler` artifact. **Always use `bundle=0` for Dallas:** the bundled variant embeds the plugin suites, which can overwrite the ones in `plugins/`.
 
 ## What it contains on top of `feat/slimefun-native-engine`
-`c1e529164` contains that branch (including PR #7 and PR #8) plus the asynchronous structure locator and its fixes.
+`c1e529164` independently integrates the PR #7 and PR #8 heads and adds the asynchronous structure locator and its fixes. The default branch merge commits are **not** ancestors of `c1e529164`; the integration used separate merge commits.
 **Those locator commits are not merged into `feat/slimefun-native-engine`.** A jar built from that branch would not have them.
 
 ## Switches
@@ -28,7 +28,7 @@ Last checked: 2027-01-02.
 | Branch | Purpose | In production? |
 |---|---|---|
 | `feat/async-structure-locator` | Production line: native engine + PR #7, #8 + structure locator | YES (`c1e529164`) |
-| `feat/slimefun-native-engine` | Default branch: monolith with the Slimefun native engine | Contained in production |
+| `feat/slimefun-native-engine` | Default branch: monolith with the Slimefun native engine | PR #7 and #8 changes integrated separately |
 | `ver/26.2` | Modular line | No |
 | `experimental/horizon-rust-hybrid-engine` | Hybrid Rust engine and mod experiments | No |
 | `drakes-rust-mods` | Rust mod loader and launcher; PR #5 (open) | No |
