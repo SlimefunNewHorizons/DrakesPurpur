@@ -1,39 +1,45 @@
-# DrakesPurpur: what runs in production (verified 2026-12-18; live metrics 2026-12-19)
+# DrakesPurpur: what runs in production
 
-Purpose: avoid confusion between the branches of this repository. This file describes the state on the day it was written; update it on every production jar change.
+Purpose: avoid confusion between the branches of this repository. Update this file on every production jar change.
+Last checked: 2027-01-02.
 
 ## Production artifact (Dallas)
-- File: `/server.jar` on the Dallas Pterodactyl server (Paperclip bundle), 101,395,697 bytes, uploaded 2026-11-30 23:59 UTC.
-- SHA-256: `b37ac0f79dfe0289cdb09a35a00dfd6cdadc08597d19710f3ab7d081b9e32ac4`
-- Inner server jar: `META-INF/versions/26.2/purpur-26.2.jar`, manifest `Implementation-Version: 26.2-DEV-961db49`, vendor date `2026-11-26 14:28:40 -0300`. The server reports `Purpur version 26.2-DEV-feat/slimefun-native-engine@961db49`.
-- Branch line: **`feat/slimefun-native-engine`** (the monolith with the Slimefun native/hybrid engine). It is NOT `ver/26.2` (modular) and NOT the experimental or Rust-mods branches.
+- File: `/server.jar`, 106,703,783 bytes, deployed 2026-12-31.
+- SHA-256: `82ee115e6fc31315bec88fb11dd9db3d99432fa0735317dcca352e0b1cd90489` (downloaded and hashed on 2027-01-02).
+- The server reports `Purpur version 26.2-148-integration/chagui-7-8@c1e5291 (2026-12-31T11:04:22Z)`.
+- Source: commit `c1e529164`, branch **`feat/async-structure-locator`**. `integration/chagui-7-8` was a temporary branch name and no longer exists.
+- Build: workflow `monolito.yml` with `build_number=148` and `bundle=0`, `purpur-bundler` artifact. **Always use `bundle=0` for Dallas:** the bundled variant embeds the plugin suites, which can overwrite the ones in `plugins/`.
 
-## Which commit is it, exactly?
-- The version string says `961db49` (2026-11-26), but that commit does not contain the datapack pacing work. The jar does contain it (`DrakesDatapackPacing`, `DrakesSelectorIndex`, `DrakesTagSet` found inside), so it was built from `961db49` plus the perf change that was committed afterwards.
-- That perf change is PR #2, merged into this branch as `49ecf67` / merge `7f4069e12` on 2026-11-30 (same day as the upload). **Treat `origin/feat/slimefun-native-engine` at `7f4069e12` as the production source.**
-- Not verified: a byte-for-byte rebuild of that commit was not done, so there could be local differences we cannot see. When the next jar is built, record its commit and SHA-256 here.
-- The jar contains the hybrid bridge from PR #1 (`HybridAdmin`, `HorizonLodCache`). It does NOT contain the off-heap cache, the chunk reclaimer, the multi-engine launcher, the mod compatibility analyzer or the Rust mod loader.
+## What it contains on top of `feat/slimefun-native-engine`
+`c1e529164` contains that branch (including PR #7 and PR #8) plus the asynchronous structure locator and its fixes.
+**Those locator commits are not merged into `feat/slimefun-native-engine`.** A jar built from that branch would not have them.
+
+## Switches
+- The entity guard is off (the live `drakes-data/perf.yml` has no `entity-guard` section, and off is the default).
+- The off-heap LOD cache, chunk reclaimer and memory guard from PR #8 are off (not set in `perf.yml`; default off).
+- Not in the jar: the multi-engine launcher, mod compatibility analyzer and Rust mod loader of PR #5.
+
+## Verification status
+- Verified: jar hash and size, version string in the server log.
+- Verified on 2026-12-31: boot in about 100 s, 20 TPS and 4.8 ms per tick with no players.
+- Not verified: a byte-for-byte rebuild; `/locate`, exploration maps and cartographer trades with a real player; load with many players.
 
 ## Branch map
 | Branch | Purpose | In production? |
 |---|---|---|
-| `feat/slimefun-native-engine` | Monolith with the Slimefun native engine | YES (this is what runs) |
+| `feat/async-structure-locator` | Production line: native engine + PR #7, #8 + structure locator | YES (`c1e529164`) |
+| `feat/slimefun-native-engine` | Default branch: monolith with the Slimefun native engine | Contained in production |
 | `ver/26.2` | Modular line | No |
-| `experimental/horizon-rust-hybrid-engine` | Hybrid Rust engine + mods experiments (PR #1, #4 merged here) | No |
-| `drakes-rust-mods` | Rust mod loader work; PR #5 (open) comes from here, base `experimental/...` | No |
+| `experimental/horizon-rust-hybrid-engine` | Hybrid Rust engine and mod experiments | No |
+| `drakes-rust-mods` | Rust mod loader and launcher; PR #5 (open) | No |
 
-Divergence on 2026-12-18: production has 34 commits that `experimental/...` lacks, and `experimental/...` has 12 that production lacks.
+## Rollback
+Previous jar: SHA-256 starting `61ad29a3`, kept by the operator. Rolling back also turns the old entity guard on by default:
+add `entity-guard: {enabled: false}` to `perf.yml`.
 
-## Open work
-- PR #5 (Rust off-heap chunk cache, resource optimizations, multi-engine launcher): on hold. CI fails in `applyPaperServerFilePatches`; base is not the production branch. See the review comment on the PR.
-- Proposal under discussion: a separate repository for mod-capable servers, kept apart from Slimefun and from this production line.
-
-## Live metrics (Dallas, snapshot 2026-12-19 03:31 UTC)
-Source: `/drakes-data/perf-status.json` (read-only) and the Pterodactyl file listing.
-- The jar is still the same one: `/server.jar` is 101,395,697 bytes, identical to the size recorded above (size only; the SHA-256 was not recomputed today). It has been the production jar since 2026-11-30.
-- The process itself restarts every day at 00:00 CLT (scheduled restart), so the JVM uptime is hours, not weeks: 1,599 s at the snapshot. "In production since launch" refers to the jar and the service, not to one continuous process.
-- Right after the restart, with 0 players: TPS 20.0 / 19.95 / 19.98 / 19.97, MSPT 1.97, heap 7,095 of 24,624 MB, 191 GCs (3.8 s total), 458 entities and 645 chunks loaded.
-- A single snapshot with nobody online says nothing about load. Do not quote it as a benchmark; take peak-hour samples before publishing figures.
+## History
+- 2026-11-30 to 2026-12: jar `b37ac0f7...` (101,395,697 bytes), `26.2-DEV-961db49` plus the datapack pacing change of PR #2.
 
 ## Rules
-- Do not change the production jar from the experimental branches. Only a reviewed PR against `feat/slimefun-native-engine`, tested on staging (TPS, CPU, memory vs the current jar), may produce the next production jar.
+- Do not change the production jar from the experimental branches. Only reviewed changes, tested on staging
+  (TPS, CPU and memory against the current jar), may produce the next production jar.
