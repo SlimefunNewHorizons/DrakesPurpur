@@ -130,6 +130,19 @@ class OffHeapCacheTest {
     }
 
     @Test
+    void rejectedTileReplacementInvalidatesOldValue() {
+        HorizonLodCache cache = new HorizonLodCache(32, 1024 * 1024, false);
+        UUID world = UUID.randomUUID();
+        cache.put(world, 0, 0, 1, sampleTile(0));
+        assertNotNull(cache.get(world, 0, 0, 1));
+        var span = new HorizonLodProtocol.Span(0, 1, 1, "minecraft:plains", 0);
+        var oversized = java.util.Collections.nCopies(256,
+            new HorizonLodProtocol.Column(null, java.util.Collections.nCopies(1000, span)));
+        cache.put(world, 0, 0, 1, oversized);
+        assertNull(cache.get(world, 0, 0, 1));
+    }
+
+    @Test
     void rustNativeOffHeapCacheMatchesJavaSemanticsWhenLibraryPresent() {
         String libDir = System.getProperty("drakes.test.hybrid.dir");
         Assumptions.assumeTrue(libDir != null && !libDir.isBlank(), "drakes.test.hybrid.dir not set");
@@ -145,7 +158,13 @@ class OffHeapCacheTest {
                 byte[] big = repetitiveTerrain(32 * 1024); // exceeds initial 16 KiB scratch -> tests ERR_RANGE retry
                 int comp = cache.put(9L, 8L, 7L, big);
                 assertTrue(comp > 0 && comp < big.length / 4);
-                assertArrayEquals(big, cache.get(9L, 8L, 7L));
+                byte[] first = cache.get(9L, 8L, 7L);
+                assertArrayEquals(big, first);
+                byte[] newer = big.clone();
+                newer[0] = 99;
+                cache.put(9L, 8L, 7L, newer);
+                assertArrayEquals(newer, cache.get(9L, 8L, 7L));
+                assertArrayEquals(big, first, "previous result must not share the reusable scratch buffer");
 
                 HorizonLodCache lod = new HorizonLodCache(32, 512 * 1024, true);
                 UUID world = UUID.randomUUID();

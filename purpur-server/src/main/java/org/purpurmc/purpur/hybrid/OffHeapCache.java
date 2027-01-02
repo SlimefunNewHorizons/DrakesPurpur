@@ -130,7 +130,7 @@ public final class OffHeapCache implements AutoCloseable {
                 if (req <= SCRATCH_MAX_RETAIN) SCRATCH.set(big);
                 int r2 = HybridNative.cacheGet(h, k0, k1, k2, big, needed);
                 if (r2 >= 0) {
-                    return r2 == 0 ? new byte[0] : (r2 == big.length ? big : Arrays.copyOf(big, r2));
+                    return r2 == 0 ? new byte[0] : Arrays.copyOf(big, r2);
                 }
                 if (r2 == HybridNative.ERR_NOT_FOUND) {
                     return null;

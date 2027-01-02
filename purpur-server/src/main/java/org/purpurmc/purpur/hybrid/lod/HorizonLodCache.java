@@ -72,7 +72,10 @@ public final class HorizonLodCache {
 
     private void toStore(UUID world, int x, int z, int stride, List<HorizonLodProtocol.Column> columns) {
         byte[] encoded = HorizonLodProtocol.encodeReply(0, columns);
-        if (encoded.length <= 2 || encoded[1] != 0) return; // respuesta de rechazo: el tile no cabe en el protocolo
+        if (encoded.length <= 2 || encoded[1] != 0) {
+            store.remove(world.getMostSignificantBits(), world.getLeastSignificantBits(), packKey(x, z, stride));
+            return;
+        } // rejected update must not leave a stale tile
         long evicted = store.stats().evictions();
         if (store.put(world.getMostSignificantBits(), world.getLeastSignificantBits(), packKey(x, z, stride), encoded) > 0) PUTS.increment();
         EVICTIONS.add(store.stats().evictions() - evicted);

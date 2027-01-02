@@ -174,7 +174,7 @@ pub fn decompress(comp: &[u8], out: &mut [u8]) -> Option<usize> {
 
 struct Node {
     key: [u64; 3],
-    compressed: Vec<u8>,
+    compressed: Box<[u8]>,
     raw_len: usize,
     prev: Option<usize>,
     next: Option<usize>,
@@ -298,7 +298,7 @@ impl OffHeapCache {
             }
             return 0;
         }
-        let comp = compress(raw);
+        let comp = compress(raw).into_boxed_slice();
         let comp_len = comp.len();
         if comp_len > self.max_bytes {
             if let Some(&idx) = self.index.get(&key) {
@@ -476,6 +476,15 @@ pub fn free(h: i64) {
 mod tests {
     use super::*;
     use std::thread;
+
+    #[test]
+    fn compressed_storage_does_not_retain_raw_sized_allocation() {
+        let mut cache = OffHeapCache::new(65536, 16);
+        cache.put([1, 2, 3], &vec![7u8; 1_000_000]);
+        let node = cache.slots[cache.index[&[1, 2, 3]]].as_ref().unwrap();
+        assert_eq!(std::mem::size_of_val(&*node.compressed), node.compressed.len());
+        assert!(node.compressed.len() < 65536);
+    }
 
     fn roundtrip_check(raw: &[u8]) -> Vec<u8> {
         let comp = compress(raw);

@@ -186,3 +186,17 @@ On by default. Applies to `/locate structure` typed by a player and to explorati
 - Maps are searched off the main thread only when `treasure-maps.find-already-discovered` is `true` for them (Dallas: both). Otherwise the search marks the structure as explored, could not be repeated, and runs in place.
 - A search that fails is retried only after a restart.
 - `async-locator.enabled: false` restores the Paper behaviour. Maps still pending are completed anyway.
+
+## 8. Experimental cache safety follow-up
+
+Keep `native.hybrid.offheap-cache`, `memory-guard`, `chunk-reclaimer` and `entity-guard` off.
+Native cached data is now stored in boxed slices rather than vectors retaining raw-sized allocations;
+native `get` returns an independent copy even after growing its reusable scratch buffer; a rejected
+encoded LOD tile invalidates the older tile at the same key. Isolated tests cover these cases, including
+real native FFM and the Java fallback. These changes do not make the cache production-ready: transient
+native failures, backend transitions, concurrency and long-running memory behavior still need review and
+staging. The cache is not populated by normal server activity today.
+
+Entity guard remains unsafe to enable without further work: disabling the top-level `perf` switch stops
+its restore task, and mobs frozen by the old version lack a recoverable marker. See the play-test plan
+in `docs/STRUCTURE_LOCATOR_PLAYTEST.md`; it has not been performed with a real client.
